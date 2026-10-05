@@ -15,10 +15,11 @@
 
         init: function() {
             if (this.initialized) return;
+            this.scope = window.DashboardLifecycle.scope();
             this.setupEvents();
             this.initialized = true;
             var self = this;
-            setTimeout(function() {
+            this.scope.later(function() {
                 if (window.bootstrap) {
                     self.modal = new window.bootstrap.Modal(document.getElementById('policyModal'), { backdrop: 'static', keyboard: false });
                 }
@@ -27,17 +28,17 @@
 
         setupEvents: function() {
             var self = this;
-            document.addEventListener('dashboard:ready', function() {
+            self.scope.on(document, 'dashboard:ready', function() {
                 if (self.autoRefreshInterval) clearInterval(self.autoRefreshInterval);
-                self.autoRefreshInterval = setInterval(function() {
-                    self.load();
+                self.autoRefreshInterval = self.scope.every(function() {
+                    return self.load();
                 }, 30000);
             });
-            document.addEventListener('dashboard:localeChange', function() { self.load(); });
+            self.scope.on(document, 'dashboard:localeChange', function() { self.load(); });
 
             var tabBtns = document.querySelectorAll('[data-policy-tab]');
             tabBtns.forEach(function(btn) {
-                btn.addEventListener('click', function() {
+                self.scope.on(btn, 'click', function() {
                     self.currentTab = this.getAttribute('data-policy-tab');
                     self.updateTabUI();
                     self.load();
@@ -50,31 +51,21 @@
                 clearInterval(this.autoRefreshInterval);
                 this.autoRefreshInterval = null;
             }
+            this.scope?.destroy();
+            this.modal?.dispose();
             this.initialized = false;
         },
 
         load: async function() {
-            try {
-                var container = document.getElementById('policy-content');
-                if (!container) return;
-
-                window.DashboardDOM.showLoading(container, __('policy.loading'));
-
-                if (this.currentTab === 'route') {
-                    var data = await window.DashboardApi.getPolicies('routes');
-                    this.renderRoutePolicies(data, container);
-                } else {
-                    var data = await window.DashboardApi.getPolicies('clusters');
-                    this.renderClusterPolicies(data, container);
-                }
+            var container = document.getElementById('policy-content');
+            if (!container) return false;
+            var tab = this.currentTab;
+            return this.scope.read('load', options => window.DashboardApi.getPolicies(tab === 'route' ? 'routes' : 'clusters', options), data => {
+                if (tab === 'route') this.renderRoutePolicies(data, container);
+                else this.renderClusterPolicies(data, container);
                 this.updateRefreshTime();
-            } catch (error) {
-                console.error('[Policy] Load failed:', error);
-                var container = document.getElementById('policy-content');
-                if (container) {
-                    container.innerHTML = '<div class="alert alert-danger">' + __('policy.loadFailed') + '</div>';
-                }
-            }
+                window.DashboardLifecycle.applyCapabilities(container);
+            }, container, () => this.load());
         },
 
         updateTabUI: function() {
@@ -142,9 +133,9 @@
                     '<td class="text-center"><span class="badge bg-info">' + routeCount + '</span></td>' +
                     '<td class="text-muted small" style="white-space:nowrap">' + createdAt + '</td>' +
                     '<td style="white-space:nowrap">' +
-                        '<button class="btn btn-sm btn-outline-secondary me-1" onclick="PolicyModule.openApplyModal(\'route\',\'' + window.DashboardUtils.escapeHtml(policy.policyId) + '\')" title="' + __('policy.apply') + '"><i class="bi bi-link-45deg"></i></button>' +
-                        '<button class="btn btn-sm btn-outline-primary me-1" onclick="PolicyModule.openEditModal(\'route\',\'' + window.DashboardUtils.escapeHtml(policy.policyId) + '\')" title="' + __('policy.edit') + '"><i class="bi bi-pencil"></i></button>' +
-                        '<button class="btn btn-sm btn-outline-danger" onclick="PolicyModule.deletePolicy(\'route\',\'' + window.DashboardUtils.escapeHtml(policy.policyId) + '\')" title="' + __('policy.delete') + '"><i class="bi bi-trash"></i></button>' +
+                        '<button data-gateway-edit class="btn btn-sm btn-outline-secondary me-1" onclick="PolicyModule.openApplyModal(\'route\',\'' + window.DashboardUtils.escapeJsAttribute(policy.policyId) + '\')" title="' + __('policy.apply') + '"><i class="bi bi-link-45deg"></i></button>' +
+                        '<button data-gateway-edit class="btn btn-sm btn-outline-primary me-1" onclick="PolicyModule.openEditModal(\'route\',\'' + window.DashboardUtils.escapeJsAttribute(policy.policyId) + '\')" title="' + __('policy.edit') + '"><i class="bi bi-pencil"></i></button>' +
+                        '<button data-gateway-edit class="btn btn-sm btn-outline-danger" onclick="PolicyModule.deletePolicy(\'route\',\'' + window.DashboardUtils.escapeJsAttribute(policy.policyId) + '\')" title="' + __('policy.delete') + '"><i class="bi bi-trash"></i></button>' +
                     '</td>' +
                 '</tr>';
             }).join('');
@@ -215,9 +206,9 @@
                     '<td class="text-center"><span class="badge bg-info">' + clusterCount + '</span></td>' +
                     '<td class="text-muted small" style="white-space:nowrap">' + createdAt + '</td>' +
                     '<td style="white-space:nowrap">' +
-                        '<button class="btn btn-sm btn-outline-secondary me-1" onclick="PolicyModule.openApplyModal(\'cluster\',\'' + window.DashboardUtils.escapeHtml(policy.policyId) + '\')" title="' + __('policy.apply') + '"><i class="bi bi-link-45deg"></i></button>' +
-                        '<button class="btn btn-sm btn-outline-primary me-1" onclick="PolicyModule.openEditModal(\'cluster\',\'' + window.DashboardUtils.escapeHtml(policy.policyId) + '\')" title="' + __('policy.edit') + '"><i class="bi bi-pencil"></i></button>' +
-                        '<button class="btn btn-sm btn-outline-danger" onclick="PolicyModule.deletePolicy(\'cluster\',\'' + window.DashboardUtils.escapeHtml(policy.policyId) + '\')" title="' + __('policy.delete') + '"><i class="bi bi-trash"></i></button>' +
+                        '<button data-gateway-edit class="btn btn-sm btn-outline-secondary me-1" onclick="PolicyModule.openApplyModal(\'cluster\',\'' + window.DashboardUtils.escapeJsAttribute(policy.policyId) + '\')" title="' + __('policy.apply') + '"><i class="bi bi-link-45deg"></i></button>' +
+                        '<button data-gateway-edit class="btn btn-sm btn-outline-primary me-1" onclick="PolicyModule.openEditModal(\'cluster\',\'' + window.DashboardUtils.escapeJsAttribute(policy.policyId) + '\')" title="' + __('policy.edit') + '"><i class="bi bi-pencil"></i></button>' +
+                        '<button data-gateway-edit class="btn btn-sm btn-outline-danger" onclick="PolicyModule.deletePolicy(\'cluster\',\'' + window.DashboardUtils.escapeJsAttribute(policy.policyId) + '\')" title="' + __('policy.delete') + '"><i class="bi bi-trash"></i></button>' +
                     '</td>' +
                 '</tr>';
             }).join('');
@@ -476,7 +467,7 @@
                     await self.load();
                 } catch (error) {
                     console.error('[Policy] Delete failed:', error);
-                    window.DashboardModals.showError(__('policy.deleteFailed'));
+                    throw error;
                 }
             }, null, { danger: true });
         },

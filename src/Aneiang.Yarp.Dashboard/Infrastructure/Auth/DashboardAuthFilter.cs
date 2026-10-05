@@ -42,7 +42,9 @@ internal sealed class DashboardAuthFilter : IAsyncAuthorizationFilter
         var isApi = (request.Headers["Accept"].FirstOrDefault()?.Contains("application/json") == true)
             || request.Path.StartsWithSegments($"/{_routePrefix}/api");
 
-        if (isApi)
+        if (context.HttpContext.User.Identity?.IsAuthenticated == true)
+            context.Result = new JsonResult(new { code = 403, message = "Forbidden", traceId = context.HttpContext.TraceIdentifier }) { StatusCode = 403 };
+        else if (isApi)
             context.Result = new JsonResult(new { code = 401, message = "Unauthorized" }) { StatusCode = 401 };
         else
             context.Result = new RedirectResult($"/{_routePrefix}/login");

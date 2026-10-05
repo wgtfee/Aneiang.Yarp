@@ -77,5 +77,14 @@
   "route.notFound": "Route configuration not found",
   "route.renameOnly": "Route ID cannot be modified in the regular editor. Use the dedicated rename feature.",
   "route.renamePrompt": "Please enter a new Route ID",
-  "route.renameTitle": "Rename Route ID"
+  "route.renameTitle": "Rename Route ID",
+
+  "index.route.sourceLabel": "Source",
+  "index.route.noMatchHelp": "Adjust your search or filters, or clear all filters.",
+  "index.route.collapse": "Collapse route details",
+  "index.route.expand": "Expand route details",
+  "index.route.noMatch": "No routes match your filters",
+  "index.route.invalidResponse": "Invalid routes or clusters response",
+  "index.route.searchLabel": "Search routes",
+  "index.route.addAction": "Add route"
 }

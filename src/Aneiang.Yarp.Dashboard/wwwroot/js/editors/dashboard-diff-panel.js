@@ -60,6 +60,9 @@
             path = path || '';
             var diffs = [];
 
+            if (oldObj === null || newObj === null || Array.isArray(oldObj) || Array.isArray(newObj)) {
+                return JSON.stringify(oldObj) === JSON.stringify(newObj) ? [] : [{ path: path, type: 'modified', oldValue: oldObj, newValue: newObj }];
+            }
             if (!oldObj || !newObj) return diffs;
 
             var allKeys = new Set();

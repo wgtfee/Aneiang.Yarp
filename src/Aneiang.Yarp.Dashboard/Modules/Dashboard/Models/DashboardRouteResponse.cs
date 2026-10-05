@@ -7,6 +7,12 @@ namespace Aneiang.Yarp.Dashboard.Modules.Dashboard.Models;
 /// </summary>
 public class DashboardRouteResponse
 {
+    /// <summary>Complete PascalCase config for lossless editing of fields absent from the form.</summary>
+    [JsonPropertyName("nativeConfig")]
+    public System.Text.Json.JsonElement NativeConfig { get; set; }
+
+    [JsonPropertyName("revision")]
+    public string? Revision { get; set; }
     /// <summary>Route identifier. Kept for compatibility; prefer routeKey for new clients.</summary>
     [JsonPropertyName("routeId")]
     public string RouteId { get; set; } = string.Empty;

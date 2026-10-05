@@ -7,6 +7,7 @@
 
     window.DashboardLogSettings = window.DashboardLogSettings || {};
 
+    var scope = null;
     var _state = {
         loading: false,
         saving: false,
@@ -23,30 +24,22 @@
 
     // ── Init ──
     window.DashboardLogSettings.init = async function() {
-        await loadSettings();
+        if (scope) return;
+        scope = window.DashboardLifecycle.scope();
         bindEvents();
+        await loadSettings();
     };
 
     // ── Load ──
     async function loadSettings() {
-        _state.loading = true;
-        renderLoading();
-
-        try {
-            var data = await DashboardApi.endpoints.getLogSettings();
-            _state.data = data;
-            _state.dirty = false;
-            renderSettings(data);
-        } catch (e) {
-            console.error('[LogSettings] Load failed:', e);
-            if (window.DashboardModals) {
-                DashboardModals.showError(__('config.logSettings.loading') + ': ' + (e.message || 'Unknown error'));
-            }
-            renderError();
-        } finally {
-            _state.loading = false;
-        }
+        if (_state.saving || _state.dirty) return false;
+        return scope.read('settings', options => DashboardApi.endpoints.getLogSettings(options), data => {
+            _state.data = data; _state.dirty = false; renderSettings(data);
+            window.DashboardLifecycle.applyCapabilities();
+        }, document.getElementById('log-settings-content'), loadSettings);
     }
+    window.DashboardLogSettings.destroy = function() { scope?.destroy(); scope = null; };
+    window.DashboardApp.registerModule('log-settings', window.DashboardLogSettings);
 
     // ── Render ──
     function renderLoading() {
@@ -134,7 +127,7 @@
                 /* Description */
                 .ls-desc {
                     font-size: 11px;
-                    color: #94a3b8;
+                    color: #596579;
                     line-height: 1.45;
                     margin-top: 5px;
                 }
@@ -176,13 +169,13 @@
                 .ls-range-val {
                     font-size: 13px;
                     font-weight: 700;
-                    color: #6366f1;
+                    color: #4338ca;
                 }
                 .ls-range-ticks {
                     display: flex;
                     justify-content: space-between;
                     font-size: 10px;
-                    color: #94a3b8;
+                    color: #596579;
                     margin-top: 1px;
                 }
 
@@ -308,9 +301,9 @@
                         </div>
                         <div class="ls-desc">${__('config.logSettings.samplingEnabledDesc')}</div>
                     </div>
-                    <div class="ls-cell ls-cell-2" id="ls-sampling-rate-group" style="opacity:${data.enableLogSampling ? '1' : '0.45'};transition:opacity .2s">
+                    <div class="ls-cell ls-cell-2" id="ls-sampling-rate-group" >
                         <div class="ls-range-head">
-                            <span class="ls-lbl" style="margin-bottom:0">${__('config.logSettings.samplingRate')}</span>
+                            <label for="ls-sampling-rate" class="ls-lbl" style="margin-bottom:0">${__('config.logSettings.samplingRate')}</label>
                             <span class="ls-range-val" id="ls-sampling-rate-display">${samplingPct}%</span>
                         </div>
                         <div class="ls-ctrl">
@@ -363,16 +356,17 @@
 
             <!-- ── Actions ── -->
             <div class="ls-bar">
-                <button class="btn btn-sm btn-outline-secondary" onclick="DashboardLogSettings.resetSettings()">
+                <button data-gateway-edit class="btn btn-sm btn-outline-secondary" onclick="DashboardLogSettings.resetSettings()">
                     <i class="bi bi-arrow-counterclockwise me-1"></i>${__('config.logSettings.reset')}
                 </button>
-                <button class="btn btn-sm btn-primary px-4" id="ls-save-btn" onclick="DashboardLogSettings.saveSettings()">
+                <button data-gateway-edit class="btn btn-sm btn-primary px-4" id="ls-save-btn" onclick="DashboardLogSettings.saveSettings()">
                     <i class="bi bi-check-lg me-1"></i>${__('config.logSettings.save')}
                 </button>
             </div>
         `;
 
         bindDynamicBehavior();
+        DashboardLifecycle.applyCapabilities();
     }
 
     // ── Dynamic UI ──
@@ -398,11 +392,12 @@
 
         if (samplingToggle) {
             samplingToggle.addEventListener('change', function() {
-                if (samplingRateGroup) samplingRateGroup.style.opacity = this.checked ? '1' : '0.45';
+                if (samplingRate) samplingRate.disabled = !this.checked || window.__dashboard?.canEdit === false;
             });
         }
 
         if (samplingRate) {
+            samplingRate.disabled = !samplingToggle?.checked || window.__dashboard?.canEdit === false;
             samplingRate.addEventListener('input', function() {
                 if (samplingRateDisplay) samplingRateDisplay.textContent = Math.round(this.value * 100) + '%';
             });
@@ -429,8 +424,8 @@
         // Mark dirty on any input change
         var container = document.getElementById('log-settings-content');
         if (container) {
-            container.addEventListener('change', markDirty);
-            container.addEventListener('input', markDirty);
+            scope.on(container, 'change', markDirty);
+            scope.on(container, 'input', markDirty);
         }
     }
 
@@ -448,7 +443,7 @@
             enableProxyResponseBodyCapture: document.getElementById('ls-res-body-capture')?.checked,
             logMaxBodyLength: parseInt(document.getElementById('ls-max-body-length')?.value) || undefined,
             enableLogSampling: document.getElementById('ls-sampling-enabled')?.checked,
-            logSamplingRate: parseFloat(document.getElementById('ls-sampling-rate')?.value) || undefined,
+            logSamplingRate: Number(document.getElementById('ls-sampling-rate')?.value),
             logErrorsOnly: document.getElementById('ls-errors-only')?.checked,
             minLogLevel: document.getElementById('ls-min-log-level')?.value || undefined,
             logBufferCapacity: parseInt(document.getElementById('ls-buffer-capacity')?.value) || undefined
@@ -477,8 +472,16 @@
         return errors;
     }
 
+    function lockControls() {
+        const controls = [...document.querySelectorAll('#log-settings-content input, #log-settings-content select, #log-settings-content button')].map(element => ({element, disabled: element.disabled}));
+        controls.forEach(item => item.element.disabled = true); return controls;
+    }
+    function unlockControls(controls) { controls.forEach(item => item.element.disabled = item.disabled); DashboardLifecycle.applyCapabilities(); }
+
     // ── Save ──
     window.DashboardLogSettings.saveSettings = async function() {
+        if (_state.saving || !_state.data || window.__dashboard?.canEdit === false) return;
+        for (const input of document.querySelectorAll('#log-settings-content input[type=number]')) { if (!input.reportValidity()) return; }
         var data = collectFormData();
         var errors = validate(data);
 
@@ -490,6 +493,7 @@
         }
 
         _state.saving = true;
+        const controls = lockControls();
         var saveBtn = document.getElementById('ls-save-btn');
         if (saveBtn) { saveBtn.disabled = true; saveBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>' + __('config.logSettings.save'); }
 
@@ -508,16 +512,21 @@
             }
         } finally {
             _state.saving = false;
-            if (saveBtn) { saveBtn.disabled = false; saveBtn.innerHTML = '<i class="bi bi-check-lg me-1"></i>' + __('config.logSettings.save'); }
+            unlockControls(controls);
+            if (saveBtn) { saveBtn.disabled = window.__dashboard?.canEdit === false; saveBtn.innerHTML = '<i class="bi bi-check-lg me-1"></i>' + __('config.logSettings.save'); }
         }
     };
 
     // ── Reset ──
     window.DashboardLogSettings.resetSettings = async function() {
+        if (_state.saving || !_state.data || window.__dashboard?.canEdit === false) return;
         if (window.DashboardModals) {
             DashboardModals.showConfirm(
                 __('config.logSettings.resetConfirm'),
                 async function() {
+                    if (_state.saving) return false;
+                    _state.saving = true;
+                    const controls = lockControls();
                     try {
                         var result = await DashboardApi.put('/api/logs/settings/reset', {});
                         _state.data = result;
@@ -526,8 +535,8 @@
                         DashboardModals.showSuccess(__('config.logSettings.resetSuccess'));
                     } catch (e) {
                         console.error('[LogSettings] Reset failed:', e);
-                        DashboardModals.showError(__('config.logSettings.resetFailed') + ': ' + (e.message || 'Unknown error'));
-                    }
+                        throw e;
+                    } finally { _state.saving = false; unlockControls(controls); }
                 }, null, { danger: true }
             );
         }

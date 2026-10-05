@@ -5,7 +5,7 @@
   "ai.provider": "AI 服务商",
   "ai.custom": "自定义",
   "ai.apiKey": "API Key",
-  "ai.apiKeyHint": "密钥仅在本地使用，不会上传到第三方",
+  "ai.apiKeyHint": "密钥由网关保存，并用于调用你配置的 AI 服务。",
   "ai.baseUrl": "API Base URL",
   "ai.baseUrlLocked": "Base URL 已锁定为官方服务商地址，不可修改",
   "ai.baseUrlHint": "可修改为 API 代理/镜像地址，将通过安全验证",

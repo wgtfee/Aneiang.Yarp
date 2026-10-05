@@ -1,0 +1,31 @@
+@{
+    ViewData["Title"] = "控件与状态样例";
+    Layout = "~/Views/Shared/_AppShell.cshtml";
+}
+<section class="card-panel p-4" aria-labelledby="component-title">
+    <h2 id="component-title" class="h5">控件与状态样例</h2>
+    <p class="text-muted">此页用于核对公共控件，以下内容均为明确标注的演示状态。</p>
+    <div class="d-flex flex-wrap gap-2 mb-4">
+        <button type="button" class="btn btn-primary" id="sample-toast">显示通知</button>
+        <button type="button" class="btn btn-outline-secondary" id="sample-form">表单弹窗</button>
+        <button type="button" class="btn btn-danger" id="sample-confirm">危险操作确认</button>
+        <button type="button" class="btn btn-secondary" disabled>无编辑能力</button>
+        <button type="button" class="btn btn-primary" aria-busy="true" disabled>保存中…</button>
+    </div>
+    <label for="sample-name" class="form-label">名称</label>
+    <input id="sample-name" class="form-control mb-3" aria-describedby="sample-help" placeholder="支持键盘和焦点提示" />
+    <p id="sample-help" class="text-muted">使用 Tab 切换焦点；弹窗支持 Escape，提交期间会阻止关闭。</p>
+    <div role="status" class="alert alert-secondary">演示空状态：暂无记录，可创建或刷新。</div>
+    <div role="alert" class="alert alert-danger">演示失败状态：无法读取数据，请重试。TraceId: component-example</div>
+    <div class="table-responsive"><table class="table"><thead><tr><th scope="col">状态</th><th scope="col">含义</th></tr></thead><tbody>
+        <tr><td>未接入</td><td>没有可用数据源，不使用 0 或 Healthy 代替。</td></tr>
+        <tr><td>演示加载中</td><td><span aria-busy="true">正在查询…</span></td></tr>
+    </tbody></table></div>
+</section>
+@section Scripts {
+<script>
+document.getElementById('sample-toast').onclick=()=>DashboardModals.showToast('演示通知：操作已完成。','success');
+document.getElementById('sample-form').onclick=()=>DashboardModals.showFormModal({title:'演示表单',fields:[{name:'name',label:'名称',required:true}],onSave:()=>{DashboardModals.showInfo('这是控件演示，没有业务写入。');return true;}});
+document.getElementById('sample-confirm').onclick=()=>DashboardModals.showConfirm('这是危险操作确认的演示，没有业务写入。',()=>DashboardModals.showInfo('演示确认已完成。'),null,{title:'演示危险操作',danger:true});
+</script>
+}

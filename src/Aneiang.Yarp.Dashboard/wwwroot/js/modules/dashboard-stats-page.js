@@ -17,16 +17,17 @@
 
         init: function() {
             if (this.initialized) return;
+            this.scope = window.DashboardLifecycle.scope();
             this.setupEvents();
             this.initialized = true;
-            setTimeout(function() { StatsPageModule.loadAll(); }, 0);
+            this.scope.later(function() { StatsPageModule.loadAll(); }, 0);
             this.startAutoRefresh();
         },
 
         setupEvents: function() {
             // Time range buttons
             document.querySelectorAll('input[name="timeRange"]').forEach(radio => {
-                radio.addEventListener('change', (e) => {
+                this.scope.on(radio, 'change', (e) => {
                     this.currentRange = parseInt(e.target.value);
                     this.loadTrafficData();
                 });
@@ -35,71 +36,45 @@
             // Refresh button
             const refreshBtn = document.getElementById('stats-refresh-btn');
             if (refreshBtn) {
-                refreshBtn.addEventListener('click', () => {
+                this.scope.on(refreshBtn, 'click', () => {
                     this.loadAll();
                 });
             }
         },
 
         loadAll: async function() {
-            const setEl = (id, val) => {
-                const el = document.getElementById(id);
-                if (el) el.textContent = val ?? '-';
-            };
-
-            try {
-                const [stats, traffic] = await Promise.all([
-                    DashboardApi.endpoints.getStats().catch(() => null),
-                    DashboardApi.endpoints.getTrafficData(this.currentRange).catch(() => null)
-                ]);
-
-                if (stats) {
-                    setEl('stat-total-requests', (stats.totalRequests || 0).toLocaleString());
-                    setEl('stat-success-rate', (stats.successRate || 0) + '%');
-                    setEl('stat-avg-latency', (stats.avgLatency || 0) + 'ms');
-                    setEl('stat-rpm', stats.requestsPerMin || '0');
-
-                    this.renderLatencyChart(stats);
-                    this.renderStatusChart(stats);
-                    this.renderTopRoutes(stats.topRoutes || [], stats.totalRequests || 0);
-                    this.renderTopClusters(stats.topClusters || [], stats.totalRequests || 0);
-                } else {
-                    setEl('stat-total-requests', '-');
-                    setEl('stat-success-rate', '-');
-                    setEl('stat-avg-latency', '-');
-                    setEl('stat-rpm', '-');
-                }
-
-                if (traffic) {
-                    this.renderQpsChart(traffic);
-                    this.renderErrorChart(traffic);
-                }
-
-                const now = new Date();
-                const timeStr = now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-                setEl('stats-last-updated', __('stats.updatedAt') + ' ' + timeStr);
-
-            } catch (e) {
-                console.error('[StatsPage] Load failed:', e);
+            const container = document.getElementById('stats-page') || document.querySelector('main');
+            const stats = this.scope.read('stats', options => DashboardApi.endpoints.getStats(options), data => {
+                const setEl = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
+                setEl('stat-total-requests', (data.totalRequests ?? 0).toLocaleString());
+                setEl('stat-success-rate', (data.successRate ?? 0) + '%');
+                setEl('stat-avg-latency', (data.avgLatency ?? 0) + 'ms');
+                setEl('stat-rpm', data.requestsPerMin ?? 0);
+                this.renderLatencyChart(data); this.renderStatusChart(data);
+                this.renderTopRoutes(data.topRoutes || [], data.totalRequests || 0);
+                this.renderTopClusters(data.topClusters || [], data.totalRequests || 0);
+            }, document.getElementById('stats-last-updated') || container, () => this.loadAll());
+            const traffic = this.loadTrafficData();
+            const results = await Promise.all([stats, traffic]);
+            // This timestamp describes a complete successful refresh, never an attempted or partial one.
+            if (results.every(Boolean) && this.initialized) {
+                const el = document.getElementById('stats-last-updated');
+                if (el) el.textContent = __('stats.updatedAt') + ' ' + window.DashboardI18n.formatDate(new Date());
             }
+            return results.every(Boolean);
         },
 
-        loadTrafficData: async function() {
-            try {
-                const traffic = await DashboardApi.endpoints.getTrafficData(this.currentRange);
-                if (traffic) {
-                    this.renderQpsChart(traffic);
-                    this.renderErrorChart(traffic);
-                }
-            } catch (e) {
-                console.error('[StatsPage] Traffic data failed:', e);
-            }
+        loadTrafficData: function() {
+            const range = this.currentRange;
+            return this.scope.read('traffic', options => DashboardApi.endpoints.getTrafficData(range, options), data => {
+                this.renderQpsChart(data); this.renderErrorChart(data);
+            }, document.getElementById('qps-chart')?.parentElement, () => this.loadTrafficData());
         },
 
         startAutoRefresh: function() {
             this.stopAutoRefresh();
-            this.refreshInterval = setInterval(() => {
-                this.loadAll();
+            this.refreshInterval = this.scope.every(() => {
+                return this.loadAll();
             }, 60000);
         },
 
@@ -114,9 +89,11 @@
             const ctx = document.getElementById('qps-chart');
             if (!ctx) return;
             if (this.qpsChart) this.qpsChart.destroy();
+            this.qpsChart = null;
+            ctx.hidden = false; ctx.parentElement.querySelector('[data-chart-empty]')?.remove();
 
             if (!data || !data.labels || data.labels.length === 0) {
-                ctx.parentElement.innerHTML = '<div class="text-center text-muted py-5">' + __('stats.noTraffic') + '</div>';
+                this.chartEmpty(ctx, __('stats.noTraffic'));
                 return;
             }
 
@@ -158,14 +135,14 @@
                             ticks: {
                                 maxTicksLimit: 8,
                                 font: { size: 10 },
-                                color: '#9ca3af',
+                                color: '#596579',
                                 maxRotation: 0
                             }
                         },
                         y: {
                             beginAtZero: true,
                             grid: { color: 'rgba(0,0,0,0.05)' },
-                            ticks: { font: { size: 10 }, color: '#9ca3af' }
+                            ticks: { font: { size: 10 }, color: '#596579' }
                         }
                     }
                 }
@@ -176,13 +153,15 @@
             const ctx = document.getElementById('latency-chart');
             if (!ctx) return;
             if (this.latencyChart) this.latencyChart.destroy();
+            this.latencyChart = null;
+            ctx.hidden = false; ctx.parentElement.querySelector('[data-chart-empty]')?.remove();
 
             const p50 = data.p50 || 0;
             const p90 = data.p90 || 0;
             const p99 = data.p99 || 0;
 
             if (p50 === 0 && p90 === 0 && p99 === 0) {
-                ctx.parentElement.innerHTML = '<div class="text-center text-muted py-5">' + __('stats.noLatency') + '</div>';
+                this.chartEmpty(ctx, __('stats.noLatency'));
                 return;
             }
 
@@ -222,7 +201,7 @@
                             grid: { color: 'rgba(0,0,0,0.05)' },
                             ticks: {
                                 font: { size: 10 },
-                                color: '#9ca3af',
+                                color: '#596579',
                                 callback: v => v + ' ms'
                             }
                         }
@@ -235,9 +214,11 @@
             const ctx = document.getElementById('error-chart');
             if (!ctx) return;
             if (this.errorChart) this.errorChart.destroy();
+            this.errorChart = null;
+            ctx.hidden = false; ctx.parentElement.querySelector('[data-chart-empty]')?.remove();
 
             if (!data || !data.labels || data.labels.length === 0) {
-                ctx.parentElement.innerHTML = '<div class="text-center text-muted py-5">' + __('stats.noErrors') + '</div>';
+                this.chartEmpty(ctx, __('stats.noErrors'));
                 return;
             }
 
@@ -293,7 +274,7 @@
                             ticks: {
                                 maxTicksLimit: 8,
                                 font: { size: 10 },
-                                color: '#9ca3af',
+                                color: '#596579',
                                 maxRotation: 0
                             }
                         },
@@ -303,7 +284,7 @@
                             grid: { color: 'rgba(0,0,0,0.05)' },
                             ticks: {
                                 font: { size: 10 },
-                                color: '#9ca3af',
+                                color: '#596579',
                                 callback: v => v + '%'
                             }
                         }
@@ -316,10 +297,12 @@
             const ctx = document.getElementById('status-chart');
             if (!ctx) return;
             if (this.statusChart) this.statusChart.destroy();
+            this.statusChart = null;
+            ctx.hidden = false; ctx.parentElement.querySelector('[data-chart-empty]')?.remove();
 
             const codes = data.statusCodes || [];
             if (!codes.length) {
-                ctx.parentElement.innerHTML = '<div class="text-center text-muted py-5">' + __('stats.noStatusCodes') + '</div>';
+                this.chartEmpty(ctx, __('stats.noStatusCodes'));
                 return;
             }
 
@@ -335,7 +318,7 @@
 
             const total = count2xx + count3xx + count4xx + count5xx;
             if (total === 0) {
-                ctx.parentElement.innerHTML = '<div class="text-center text-muted py-5">' + __('stats.noStatusCodes') + '</div>';
+                this.chartEmpty(ctx, __('stats.noStatusCodes'));
                 return;
             }
 
@@ -409,7 +392,7 @@
                     <div class="stats-list-rank ${rankClass}">${i + 1}</div>
                     <div class="stats-list-name" title="${this.escHtml(name)}">${this.escHtml(name)}</div>
                     <div class="stats-list-bar-wrap"><div class="stats-list-bar" style="width:${barPct}%"></div></div>
-                    <div class="stats-list-value">${r.count.toLocaleString()}<br><span style="font-size:9px;color:#d1d5db">${pct}%</span></div>
+                    <div class="stats-list-value">${r.count.toLocaleString()}<br><span style="font-size:9px;color:#596579">${pct}%</span></div>
                 </div>`;
             }).join('');
         },
@@ -435,7 +418,7 @@
                     <div class="stats-list-rank ${rankClass}">${i + 1}</div>
                     <div class="stats-list-name" title="${this.escHtml(name)}">${this.escHtml(name)}</div>
                     <div class="stats-list-bar-wrap"><div class="stats-list-bar" style="width:${barPct}%;background:#06b6d4"></div></div>
-                    <div class="stats-list-value">${c.count.toLocaleString()}<br><span style="font-size:9px;color:#d1d5db">${pct}%</span></div>
+                    <div class="stats-list-value">${c.count.toLocaleString()}<br><span style="font-size:9px;color:#596579">${pct}%</span></div>
                 </div>`;
             }).join('');
         },
@@ -452,7 +435,7 @@
                 return labels.map(l => {
                     try {
                         const d = new Date(l);
-                        return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+                        return d.toLocaleTimeString(window.DashboardI18n.getLocale(), { hour: '2-digit', minute: '2-digit', hour12: false });
                     } catch { return l; }
                 });
             }
@@ -460,7 +443,7 @@
                 const now = new Date();
                 return labels.map(m => {
                     const d = new Date(now.getTime() - m * 60000);
-                    return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+                    return d.toLocaleTimeString(window.DashboardI18n.getLocale(), { hour: '2-digit', minute: '2-digit', hour12: false });
                 }).reverse();
             }
             return labels;
@@ -470,18 +453,29 @@
             if (!date) return '-';
             const now = new Date();
             const diff = Math.floor((now - date) / 1000);
-            if (diff < 5) return '\u521a\u521a';
+            if (diff < 5) return __('index.time.justNow');
             if (diff < 60) return diff + 's';
             if (diff < 3600) return Math.floor(diff / 60) + 'm';
             if (diff < 86400) return Math.floor(diff / 3600) + 'h';
-            return date.toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+            return date.toLocaleString(window.DashboardI18n.getLocale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        },
+
+        chartEmpty: function(canvas, message) {
+            canvas.hidden = true;
+            const empty = document.createElement('div'); empty.dataset.chartEmpty = 'true';
+            empty.className = 'text-center text-muted py-5'; empty.textContent = message;
+            canvas.after(empty);
         },
 
         destroy: function() {
             this.stopAutoRefresh();
+            this.scope?.destroy();
+            this.initialized = false;
             [this.qpsChart, this.latencyChart, this.errorChart, this.statusChart].forEach(c => c && c.destroy());
+            this.qpsChart = this.latencyChart = this.errorChart = this.statusChart = null;
         }
     };
 
+    window.DashboardApp.registerModule('stats-page', StatsPageModule);
     window.StatsPageModule = StatsPageModule;
 })();

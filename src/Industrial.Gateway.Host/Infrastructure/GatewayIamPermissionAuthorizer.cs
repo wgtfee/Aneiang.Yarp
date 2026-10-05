@@ -43,9 +43,11 @@ internal static class GatewayIamPermissionAuthorizer
 
             var snapshot = await response.Content.ReadFromJsonAsync<GatewayPermissionSnapshot>(
                 cancellationToken: cancellationToken);
-            return snapshot?.Permissions?.Any(permission =>
+            bool Has(string code) => snapshot?.Permissions?.Any(permission =>
                 string.Equals(permission, "*", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(permission, requiredPermission, StringComparison.OrdinalIgnoreCase)) == true;
+                || string.Equals(permission, code, StringComparison.OrdinalIgnoreCase)) == true;
+            context.Items["Gateway.CanEdit"] = Has(EditPermission);
+            return Has(requiredPermission);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -63,12 +65,16 @@ internal static class GatewayIamPermissionAuthorizer
         }
     }
 
-    private static bool RequiresViewOnly(HttpRequest request)
-        => HttpMethods.IsGet(request.Method)
-           || HttpMethods.IsHead(request.Method)
-           || HttpMethods.IsOptions(request.Method)
-           // SignalR negotiate is a POST but establishes a read-only health stream.
-           || request.Path.StartsWithSegments("/platform/hubs/health", StringComparison.OrdinalIgnoreCase);
+    internal static bool RequiresViewOnly(HttpRequest request)
+    {
+        // These GETs return stored credentials or a raw database, so ordinary dashboard viewing is insufficient.
+        var path=request.Path.Value??string.Empty;
+        if (new[]{"/api/settings/database","/api/ai/settings","/api/notifications/settings","/api/config/export"}
+            .Any(suffix=>path.EndsWith(suffix,StringComparison.OrdinalIgnoreCase))) return false;
+        return HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method)
+            // SignalR negotiate is a POST but establishes a read-only health stream.
+            || request.Path.StartsWithSegments("/platform/hubs/health",StringComparison.OrdinalIgnoreCase);
+    }
 
     private static string? GetValidatedBearerToken(HttpContext context)
     {

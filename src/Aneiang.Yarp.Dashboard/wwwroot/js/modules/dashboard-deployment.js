@@ -15,30 +15,17 @@
         },
 
         init: function () {
+            if (this.scope) return;
+            this.scope = DashboardLifecycle.scope();
             this.refresh();
-            this.state.uptimeTimer = setInterval(() => this.updateUptime(), 1000);
+            this.scope.every(() => this.updateUptime(), 1000);
         },
-
-        refresh: async function () {
-            try {
-                // Use DashboardApi (respects basePath + auth) when available
-                let data;
-                if (window.DashboardApi && typeof window.DashboardApi.get === 'function') {
-                    data = await window.DashboardApi.get('/api/deployment/summary');
-                } else {
-                    const res = await fetch((window.__dashboard && window.__dashboard.basePath || '') + '/api/deployment/summary',
-                        { cache: 'no-store' });
-                    if (!res.ok) {
-                        console.warn('Deployment summary API returned', res.status);
-                        return;
-                    }
-                    data = await res.json();
-                }
-                this.state.summary = data;
-                this.render(data);
-            } catch (err) {
-                console.error('Deployment refresh failed', err);
-            }
+        destroy: function () { this.scope?.destroy(); this.scope = null; },
+        refresh: function () {
+            if (!this.scope) return Promise.resolve(false);
+            return this.scope.read('summary', options => DashboardApi.get('/api/deployment/summary', null, options), data => {
+                this.state.summary = data; this.render(data);
+            }, document.getElementById('deployment-app') || document.getElementById('deployment-content'), () => this.refresh());
         },
 
         render: function (data) {
@@ -274,6 +261,7 @@
     }
 
     window.DashboardDeployment = DashboardDeployment;
+    DashboardApp.registerModule('deployment', DashboardDeployment);
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', function () { DashboardDeployment.init(); });

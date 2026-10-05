@@ -32,7 +32,7 @@
         <div class="col-md-3 col-6">
             <div class="stat-card" id="notif-stat-rules" style="border-left:3px solid #f59e0b;">
                 <div class="d-flex align-items-center gap-3">
-                    <div class="stat-card__icon" style="background:linear-gradient(135deg,#fefce8,#fef9c3);color:#f59e0b;"><i class="bi bi-filter-circle-fill"></i></div>
+                    <div class="stat-card__icon" style="background:linear-gradient(135deg,#fefce8,#fef9c3);color:#b45309;"><i class="bi bi-filter-circle-fill"></i></div>
                     <div class="stat-card__body">
                         <div class="stat-card__value" id="notif-rules-count">-</div>
                         <div class="stat-card__label" data-i18n="notification.rules">规则</div>
@@ -78,13 +78,13 @@
             <div class="tab-content active" data-tab-content="history" role="tabpanel">
                 <div class="tab-toolbar">
                     <div class="filter-group">
-                        <select class="form-select form-select-sm" id="notif-type-filter" style="width:170px;">
+                        <select class="form-select form-select-sm" id="notif-type-filter" aria-label="通知类型筛选" data-i18n-aria-label="a11y.notificationType" style="width:170px;">
                             <option value="" data-i18n="notif.filter.allTypes">所有类型</option>
                         </select>
-                        <input type="text" class="form-control form-control-sm" id="notif-keyword-filter" style="width:180px;" onkeyup="NotificationModule.onKeywordChange(event)">
+                        <input type="text" class="form-control form-control-sm" id="notif-keyword-filter" aria-label="通知关键词" data-i18n-aria-label="a11y.notificationKeyword" style="width:180px;" onkeyup="NotificationModule.onKeywordChange(event)">
                         <input type="date" class="form-control form-control-sm" id="notif-date-start" style="width:140px;" onchange="NotificationModule.applyFilters()" title="开始日期">
                         <input type="date" class="form-control form-control-sm" id="notif-date-end" style="width:140px;" onchange="NotificationModule.applyFilters()" title="结束日期">
-                        <select class="form-select form-select-sm" id="notif-page-size" style="width:100px;" onchange="NotificationModule.onPageSizeChange()">
+                        <select class="form-select form-select-sm" id="notif-page-size" aria-label="每页条数" data-i18n-aria-label="a11y.pageSize" style="width:100px;" onchange="NotificationModule.onPageSizeChange()">
                             <option value="25">25条/页</option>
                             <option value="50" selected>50条/页</option>
                             <option value="100">100条/页</option>
@@ -95,10 +95,10 @@
                         <button class="btn btn-sm btn-outline-success" onclick="NotificationModule.generateTestEntry()" title="生成测试记录">
                             <i class="bi bi-lightning-fill"></i> <span data-i18n="notif.genTest">生成测试</span>
                         </button>
-                        <button class="btn btn-sm btn-outline-primary" onclick="NotificationModule.testNotification()" title="测试通知">
+                        <button data-gateway-edit class="btn btn-sm btn-outline-primary" onclick="NotificationModule.testNotification()" title="测试通知">
                             <i class="bi bi-send"></i> <span data-i18n="notification.test">测试通知</span>
                         </button>
-                        <button class="btn btn-sm btn-outline-danger" onclick="NotificationModule.clearHistory()" title="清空">
+                        <button data-gateway-edit class="btn btn-sm btn-outline-danger" onclick="NotificationModule.clearHistory()" title="清空">
                             <i class="bi bi-trash"></i> <span data-i18n="notification.clear">清空</span>
                         </button>
                         <button class="btn btn-sm btn-outline-secondary btn-icon-only" onclick="NotificationModule.loadHistory()" title="刷新">
@@ -118,7 +118,7 @@
             <!-- Tab: Channels -->
             <div class="tab-content" data-tab-content="channels" role="tabpanel">
                 <div class="tab-toolbar">
-                    <button class="btn btn-sm btn-primary" onclick="NotificationModule.showChannelModal()">
+                    <button data-gateway-edit class="btn btn-sm btn-primary" onclick="NotificationModule.showChannelModal()">
                         <i class="bi bi-plus-lg"></i> <span data-i18n="notif.addChannel">添加渠道</span>
                     </button>
                 </div>
@@ -133,7 +133,7 @@
             <!-- Tab: Rules -->
             <div class="tab-content" data-tab-content="rules" role="tabpanel">
                 <div class="tab-toolbar">
-                    <button class="btn btn-sm btn-primary" onclick="NotificationModule.showRuleModal()">
+                    <button data-gateway-edit class="btn btn-sm btn-primary" onclick="NotificationModule.showRuleModal()">
                         <i class="bi bi-plus-lg"></i> <span data-i18n="notif.addRule">添加规则</span>
                     </button>
                 </div>
@@ -193,7 +193,7 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-i18n="notif.cancel">取消</button>
-                <button type="button" class="btn btn-primary" onclick="NotificationModule.saveChannel()" data-i18n="notif.save">保存</button>
+                <button data-gateway-edit type="button" class="btn btn-primary" onclick="NotificationModule.saveChannel()" data-i18n="notif.save">保存</button>
             </div>
         </div>
     </div>
@@ -215,7 +215,7 @@
 
                 <!-- ── Quick Presets ── -->
                 <div class="rule-presets mb-4">
-                    <label class="form-label fw-semibold"><i class="bi bi-lightning-fill me-1" style="color:#f59e0b;"></i>快捷预设</label>
+                    <label class="form-label fw-semibold"><i class="bi bi-lightning-fill me-1" style="color:#b45309;"></i>快捷预设</label>
                     <div class="preset-buttons">
                         <button type="button" class="preset-btn" onclick="NotificationModule._applyPreset('all')" title="勾选所有事件类型">
                             <i class="bi bi-bell-fill"></i> 全部事件
@@ -270,7 +270,7 @@
 
                         <!-- ── Behavior Settings ── -->
                         <div class="card-panel p-3 mb-3" style="background:#fff; border:1px solid #e2e8f0; border-radius:12px;">
-                            <label class="form-label fw-semibold"><i class="bi bi-sliders me-1" style="color:#f59e0b;"></i>行为设置</label>
+                            <label class="form-label fw-semibold"><i class="bi bi-sliders me-1" style="color:#b45309;"></i>行为设置</label>
                             <div class="mb-3">
                                 <label class="form-label small text-muted">冷却时间</label>
                                 <div class="input-group">
@@ -302,7 +302,7 @@
             </div>
             <div class="modal-footer border-0 pt-0">
                 <button type="button" class="btn btn-light" data-bs-dismiss="modal" data-i18n="notif.cancel">取消</button>
-                <button type="button" class="btn btn-primary px-4" onclick="NotificationModule.saveRule()">
+                <button data-gateway-edit type="button" class="btn btn-primary px-4" onclick="NotificationModule.saveRule()">
                     <i class="bi bi-check-lg me-1"></i> <span data-i18n="notif.save">保存规则</span>
                 </button>
             </div>
@@ -312,7 +312,7 @@
 
 <style>
     .text-danger { color: #ef4444 !important; }
-    .text-warning { color: #f59e0b !important; }
+    .text-warning { color: #b45309 !important; }
 
     .tab-content {
         display: none;
@@ -363,7 +363,7 @@
     }
     .notif-time {
         font-size: 12px;
-        color: #94a3b8;
+        color: #596579;
         min-width: 140px;
         font-family: monospace;
     }
@@ -377,7 +377,7 @@
     .notif-badge.error { background: #fef2f2; color: #dc2626; }
     .notif-badge.warning { background: #fffbeb; color: #d97706; }
     .notif-badge.info { background: #eff6ff; color: #2563eb; }
-    .notif-badge.success { background: #f0fdf4; color: #16a34a; }
+    .notif-badge.success { background: #f0fdf4; color: #047857; }
     .notif-message {
         flex: 1;
         font-size: 13px;
@@ -460,7 +460,7 @@
     }
     .channel-type {
         font-size: 12px;
-        color: #94a3b8;
+        color: #596579;
     }
     .channel-url {
         font-size: 12px;
@@ -636,7 +636,7 @@
         font-size: 11px;
         font-weight: 700;
         text-transform: uppercase;
-        color: #94a3b8;
+        color: #596579;
         padding: 6px 4px 2px;
         margin-top: 4px;
         letter-spacing: 0.5px;

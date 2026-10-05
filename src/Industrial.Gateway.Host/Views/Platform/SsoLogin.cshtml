@@ -2,11 +2,11 @@
     Layout = null;
 }
 <!doctype html>
-<html lang="zh-CN">
+<html lang="@ViewBag.Locale">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Industrial IAM 登录</title>
+    <title>Industrial IAM @Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "登录")</title>
     <style>
         :root { color-scheme: light; font-family: Inter, "Segoe UI", "Microsoft YaHei", sans-serif; color: #172033; background: #eef3f9; }
         * { box-sizing: border-box; }
@@ -14,27 +14,35 @@
         .card { width: min(420px, 100%); background: #fff; border: 1px solid #dfe7f1; border-radius: 16px; padding: 32px; box-shadow: 0 18px 55px rgba(30, 55, 90, .13); }
         .brand { display: flex; gap: 13px; align-items: center; margin-bottom: 28px; }
         .mark { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 12px; background: #1769d2; color: #fff; font-weight: 700; font-size: 20px; }
-        h1 { margin: 0; font-size: 22px; } .sub { color: #6b778c; font-size: 13px; margin-top: 4px; }
+        h1 { margin: 0; font-size: 22px; } .sub { color: #596579; font-size: 13px; margin-top: 4px; }
         label { display: block; margin: 16px 0; color: #526177; font-size: 13px; font-weight: 600; }
         input { width: 100%; margin-top: 7px; border: 1px solid #ced9e7; border-radius: 8px; padding: 11px 12px; font: inherit; color: #172033; outline: none; }
         input:focus { border-color: #1769d2; box-shadow: 0 0 0 3px rgba(23, 105, 210, .12); }
         button { width: 100%; margin-top: 10px; border: 0; border-radius: 8px; padding: 11px 14px; background: #1769d2; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
         button:disabled { opacity: .65; cursor: wait; }
         .error { min-height: 20px; margin-top: 13px; color: #b42318; font-size: 13px; text-align: center; }
-        .hint { margin-top: 16px; color: #7b8798; font-size: 12px; line-height: 1.6; text-align: center; }
+        .hint { margin-top: 16px; color: #596579; font-size: 12px; line-height: 1.6; text-align: center; }
     </style>
+    <link rel="stylesheet" href="/_content/Aneiang.Yarp.Dashboard/styles/console-tokens.css" />
+    <link rel="stylesheet" href="/_content/Aneiang.Yarp.Dashboard/styles/console-controls.css" />
+<link rel="stylesheet" href="/_content/Aneiang.Yarp.Dashboard/styles/console-password.css" />
 </head>
-<body>
+<body class="console-ui console-login">
 <main class="card">
-    <div class="brand"><div class="mark">I</div><div><h1>Industrial IAM</h1><div class="sub">工业平台统一身份认证</div></div></div>
+    <div class="brand"><div class="mark">I</div><div><h1>Industrial IAM</h1><div class="sub">@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "工业平台统一身份认证")</div></div></div>
     <form id="loginForm">
-        <label>用户名<input id="userName" autocomplete="username" autofocus required /></label>
-        <label>密码<input id="password" type="password" autocomplete="current-password" required /></label>
-        <button id="submit" type="submit">登录并进入 Seal Report</button>
+        <label>@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "用户名")<input id="userName" autocomplete="username" autofocus required /></label>
+        <label>@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "密码")<input id="password" type="password" autocomplete="current-password" required /></label>
+        <button id="submit" type="submit">@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "登录并进入 Seal Report")</button>
+        <button id="recoverPassword" type="button">@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "找回密码")</button>
         <div id="error" class="error" role="alert"></div>
     </form>
-    <div class="hint">凭据由 IAM 验证。登录成功后将自动返回报表系统。</div>
+    <div class="hint">@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "凭据由 IAM 验证。登录成功后将自动返回报表系统。")</div>
 </main>
+<script>window.__dashboard={CURRENT_LOCALE:'@ViewBag.Locale',I18N:@Html.Raw(ViewBag.AllI18nJson??"{}")};</script>
+<script src="/_content/Aneiang.Yarp.Dashboard/js/console-text.js"></script>
+<script src="/_content/Aneiang.Yarp.Dashboard/js/console-password.js"></script>
+<script src="/_content/Aneiang.Yarp.Dashboard/js/console-account-flow.js"></script>
 <script>
 function safeReturnUrl(value) {
     return value && value.startsWith('/') && !value.startsWith('//') ? value : '/reports/';
@@ -55,13 +63,16 @@ document.querySelector('#loginForm').addEventListener('submit', async event => {
                 password: document.querySelector('#password').value
             })
         });
-        if (!response.ok) throw new Error('用户名或密码错误。');
+        if (!response.ok) throw new Error(window.SecurityText.literal('用户名或密码错误。'));
+        document.querySelector('#password').value = '';
+        if (await IamPassword.handleLogin(await response.json())) return;
         const returnUrl = safeReturnUrl(new URLSearchParams(location.search).get('returnUrl'));
         location.replace(returnUrl);
     } catch (e) {
-        error.textContent = e.message || 'IAM 登录失败。';
+        error.textContent = e.message || window.SecurityText.literal('IAM 登录失败。');
         button.disabled = false;
         document.querySelector('#password').select();
+    } finally { button.disabled = false;
     }
 });
 </script>

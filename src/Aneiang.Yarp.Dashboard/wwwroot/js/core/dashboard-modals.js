@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Dashboard Modals - Unified modal and notification system
  * Provides: showToast, showConfirm, showFormModal, showJsonModal
  */
@@ -7,12 +7,20 @@
 
     window.DashboardModals = window.DashboardModals || {};
 
+    const e=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+    function saving(modal,enabled){if(modal.dataset.saving===String(enabled))return;modal.dataset.saving=String(enabled);modal.setAttribute('aria-busy',String(enabled));modal.querySelectorAll('button,input,select,textarea').forEach(control=>{if(enabled){control.dataset.wasDisabled=String(control.disabled);control.disabled=true;}else{control.disabled=control.dataset.wasDisabled==='true';delete control.dataset.wasDisabled;}});}
+    function saveError(modal,error){let alert=modal.querySelector('.modal-save-error');if(!alert){alert=document.createElement('p');alert.className='modal-save-error text-danger mx-4';alert.setAttribute('role','alert');modal.querySelector('.modal-body').append(alert);}alert.textContent=error?.message||__('modal.validationError');}
+    function closeModal(instance,modal){if(modal.dataset.modalReady==='true'){instance.hide();return;}if(modal.dataset.closeScheduled==='true')return;modal.dataset.closeScheduled='true';modal.addEventListener('shown.bs.modal',()=>{delete modal.dataset.closeScheduled;instance.hide();},{once:true});}
+    function guardSave(modal){modal.addEventListener('shown.bs.modal',()=>modal.dataset.modalReady='true');modal.addEventListener('hide.bs.modal',event=>{if(modal.dataset.saving==='true')event.preventDefault();});const earlyEscape=event=>{if(event.key==='Escape'&&modal.classList.contains('show')&&modal.dataset.saving!=='true'&&modal.dataset.modalReady!=='true'){event.preventDefault();event.stopPropagation();closeModal(bootstrap.Modal.getInstance(modal),modal);}};document.addEventListener('keydown',earlyEscape,true);const removeEarly=()=>document.removeEventListener('keydown',earlyEscape,true);modal.addEventListener('shown.bs.modal',removeEarly,{once:true});modal.addEventListener('hidden.bs.modal',removeEarly,{once:true});}
     let toastContainer = null;
 
     function ensureToastContainer() {
         if (!toastContainer) {
+            toastContainer = document.getElementById('toast-container');
+            if(toastContainer)return toastContainer;
             toastContainer = document.createElement('div');
             toastContainer.id = 'toast-container';
+            toastContainer.className = 'toast-container';
             toastContainer.style.cssText = 'position:fixed;top:20px;right:20px;z-index:9999;max-width:400px;';
             document.body.appendChild(toastContainer);
         }
@@ -32,10 +40,10 @@
         const container = ensureToastContainer();
 
         const typeConfig = {
-            success: { bg: '#10b981', icon: 'bi-check-circle-fill' },
-            error: { bg: '#ef4444', icon: 'bi-x-circle-fill' },
-            warning: { bg: '#f59e0b', icon: 'bi-exclamation-triangle-fill' },
-            info: { bg: '#6366f1', icon: 'bi-info-circle-fill' }
+            success: { bg: '#047857', icon: 'bi-check-circle-fill' },
+            error: { bg: '#b91c1c', icon: 'bi-x-circle-fill' },
+            warning: { bg: '#92400e', icon: 'bi-exclamation-triangle-fill' },
+            info: { bg: '#4338ca', icon: 'bi-info-circle-fill' }
         };
 
         const config = typeConfig[type] || typeConfig.info;
@@ -57,13 +65,11 @@
             font-weight:500;
         `;
 
-        toast.innerHTML = `
-            <i class="bi ${config.icon}" style="font-size:18px;"></i>
-            <span style="flex:1;">${window.DashboardUtils?.escapeHtml?.(message) || message}</span>
-            <button onclick="this.parentElement.remove()" class="toast-close-btn">
-                <i class="bi bi-x"></i>
-            </button>
-        `;
+        toast.setAttribute('role',type==='error'?'alert':'status');
+        const icon=document.createElement('i');icon.className='bi '+config.icon;icon.setAttribute('aria-hidden','true');
+        const text=document.createElement('span');text.style.cssText='flex:1;min-width:0;overflow-wrap:anywhere';text.textContent=String(message??'');
+        const close=document.createElement('button');close.type='button';close.className='toast-close-btn';close.setAttribute('aria-label',__('modal.closeBtn'));close.textContent='×';close.onclick=()=>toast.remove();
+        toast.append(icon,text,close);
 
         container.appendChild(toast);
 
@@ -113,7 +119,7 @@
 
         // Remove existing modal
         const existing = document.getElementById(confirmModalId);
-        if (existing) existing.remove();
+        if(existing){existing.focus();return bootstrap.Modal.getInstance(existing);}
 
         const modalHtml = `
             <div class="modal fade" id="${confirmModalId}" tabindex="-1" data-bs-backdrop="static" data-bs-keyboard="false">
@@ -124,19 +130,19 @@
                                 <span style="display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;background:${danger ? 'linear-gradient(135deg,#ef4444,#f87171)' : 'linear-gradient(135deg,#6366f1,#818cf8)'};color:#fff;font-size:16px;">
                                     <i class="bi ${danger ? 'bi-exclamation-triangle' : 'bi-question-circle'}"></i>
                                 </span>
-                                ${title}
+                                ${e(title)}
                             </h5>
                             <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                         </div>
                         <div class="modal-body" style="padding:24px;font-size:14px;line-height:1.7;color:#334155;">
-                            ${window.DashboardUtils?.escapeHtml?.(message) || message}
+                            ${e(message)}
                         </div>
                         <div class="modal-footer" style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:14px 24px;gap:8px;">
                             <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">
-                                ${cancelText}
+                                ${e(cancelText)}
                             </button>
                             <button type="button" class="btn ${danger ? 'btn-danger' : 'btn-primary'} btn-sm" id="confirm-btn">
-                                ${confirmText}
+                                ${e(confirmText)}
                             </button>
                         </div>
                     </div>
@@ -147,12 +153,18 @@
         document.body.insertAdjacentHTML('beforeend', modalHtml);
 
         const modalEl = document.getElementById(confirmModalId);
-        const bsModal = new bootstrap.Modal(modalEl, { backdrop: 'static', keyboard: false });
+        const bsModal = new bootstrap.Modal(modalEl, { backdrop: 'static', keyboard: true });
+        guardSave(modalEl);
 
-        // Confirm button handler
-        document.getElementById('confirm-btn').addEventListener('click', function() {
-            bsModal.hide();
-            if (onConfirm) onConfirm();
+        // Confirmation remains open while the operation runs and on a failed request.
+        document.getElementById('confirm-btn').addEventListener('click', async function() {
+            if(modalEl.dataset.saving==='true')return;
+            const body=modalEl.querySelector('.modal-body');let error=body.querySelector('[role=alert]');
+            if(!error){error=document.createElement('p');error.setAttribute('role','alert');error.className='text-danger';body.append(error);}error.textContent='';
+            saving(modalEl,true);
+            try { const result=await onConfirm?.();if(result!==false){modalEl._confirmed=true;saving(modalEl,false);closeModal(bsModal,modalEl);} }
+            catch(failure){error.textContent=failure.message||__('modal.validationError');}
+            finally{saving(modalEl,false);}
         });
 
         // Cancel handler
@@ -173,16 +185,17 @@
     window.DashboardModals.showFormModal = function(config) {
         const modalId = 'dashboard-form-modal-' + Date.now();
         const title = config.title || (window.__('modal.edit'));
-        const size = config.size || 'lg';
+        const size = ['sm','lg','xl'].includes(config.size)?config.size:'lg';
         const fields = config.fields || [];
         const data = config.data || {};
 
         // Build form HTML
         let formHtml = '';
-        fields.forEach(function(field) {
+        fields.forEach(function(field,index) {
+            const fieldId=modalId+'-field-'+index;
             const required = field.required ? ' required' : '';
             const requiredMark = field.required ? '<span class="text-danger ms-1">*</span>' : '';
-            const value = data[field.name] || field.value || '';
+            const value = Object.prototype.hasOwnProperty.call(data,field.name)?data[field.name]:(field.value??'');
 
             if (field.type === 'select') {
                 let optionsHtml = '';
@@ -190,12 +203,12 @@
                     const optValue = typeof opt === 'object' ? opt.value : opt;
                     const optLabel = typeof opt === 'object' ? opt.label : opt;
                     const selected = value === optValue ? ' selected' : '';
-                    optionsHtml += `<option value="${optValue}"${selected}>${optLabel}</option>`;
+                    optionsHtml += `<option value="${e(optValue)}"${selected}>${e(optLabel)}</option>`;
                 });
                 formHtml += `
                     <div class="mb-3">
-                        <label class="form-label" style="font-weight:500;font-size:13px;">${field.label}${requiredMark}</label>
-                        <select class="form-select" name="${field.name}"${required} style="border-radius:8px;">
+                        <label class="form-label" for="${fieldId}" style="font-weight:500;font-size:13px;">${e(field.label)}${requiredMark}</label>
+                        <select id="${fieldId}" class="form-select" name="${e(field.name)}"${required} style="border-radius:8px;">
                             ${optionsHtml}
                         </select>
                     </div>
@@ -203,35 +216,35 @@
             } else if (field.type === 'textarea') {
                 formHtml += `
                     <div class="mb-3">
-                        <label class="form-label" style="font-weight:500;font-size:13px;">${field.label}${requiredMark}</label>
-                        <textarea class="form-control" name="${field.name}" rows="${field.rows || 3}"${required}
-                            placeholder="${field.placeholder || ''}" style="border-radius:8px;">${value}</textarea>
+                        <label class="form-label" for="${fieldId}" style="font-weight:500;font-size:13px;">${e(field.label)}${requiredMark}</label>
+                        <textarea id="${fieldId}" class="form-control" name="${e(field.name)}" rows="${field.rows || 3}"${required}
+                            placeholder="${e(field.placeholder || '')}" style="border-radius:8px;">${e(value)}</textarea>
                     </div>
                 `;
             } else if (field.type === 'checkbox') {
                 const checked = value ? ' checked' : '';
                 formHtml += `
                     <div class="mb-3 form-check">
-                        <input type="checkbox" class="form-check-input" name="${field.name}" id="${field.name}"${checked}>
-                        <label class="form-check-label" for="${field.name}">${field.label}</label>
+                        <input type="checkbox" class="form-check-input" name="${e(field.name)}" id="${fieldId}"${checked}>
+                        <label class="form-check-label" for="${fieldId}">${e(field.label)}</label>
                     </div>
                 `;
             } else if (field.type === 'number') {
                 formHtml += `
                     <div class="mb-3">
-                        <label class="form-label" style="font-weight:500;font-size:13px;">${field.label}${requiredMark}</label>
-                        <input type="number" class="form-control" name="${field.name}" value="${value}"${required}
-                            placeholder="${field.placeholder || ''}" style="border-radius:8px;"
-                            ${field.min ? 'min="' + field.min + '"' : ''} ${field.max ? 'max="' + field.max + '"' : ''}>
+                        <label class="form-label" for="${fieldId}" style="font-weight:500;font-size:13px;">${e(field.label)}${requiredMark}</label>
+                        <input id="${fieldId}" type="number" class="form-control" name="${e(field.name)}" value="${e(value)}"${required}
+                            placeholder="${e(field.placeholder || '')}" style="border-radius:8px;"
+                            ${field.min!=null ? 'min="' + e(field.min) + '"' : ''} ${field.max!=null ? 'max="' + e(field.max) + '"' : ''}>
                     </div>
                 `;
             } else {
                 // Default: text input
                 formHtml += `
                     <div class="mb-3">
-                        <label class="form-label" style="font-weight:500;font-size:13px;">${field.label}${requiredMark}</label>
-                        <input type="${field.type || 'text'}" class="form-control" name="${field.name}" value="${value}"${required}
-                            placeholder="${field.placeholder || ''}" style="border-radius:8px;">
+                        <label class="form-label" for="${fieldId}" style="font-weight:500;font-size:13px;">${e(field.label)}${requiredMark}</label>
+                        <input id="${fieldId}" type="${['text','password','email','url','tel','date','datetime-local'].includes(field.type)?field.type:'text'}" class="form-control" name="${e(field.name)}" value="${e(value)}"${required}
+                            placeholder="${e(field.placeholder || '')}" style="border-radius:8px;">
                     </div>
                 `;
             }
@@ -245,9 +258,9 @@
                         <div class="modal-header" style="background:linear-gradient(135deg,#f8fafc 0%,#e2e8f0 100%);border-bottom:1px solid #e2e8f0;padding:18px 24px;">
                             <h5 class="modal-title" style="font-weight:600;font-size:16px;display:flex;align-items:center;gap:10px;">
                                 <span style="display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,#6366f1,#818cf8);color:#fff;font-size:16px;">
-                                    <i class="bi ${config.icon || 'bi-pencil'}"></i>
+                                    <i class="bi ${e(config.icon || 'bi-pencil')}"></i>
                                 </span>
-                                ${title}
+                                ${e(title)}
                             </h5>
                             <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                         </div>
@@ -277,10 +290,12 @@
         document.body.insertAdjacentHTML('beforeend', modalHtml);
 
         const modalEl = document.getElementById(modalId);
-        const bsModal = new bootstrap.Modal(modalEl, { backdrop: 'static', keyboard: false });
+        const bsModal = new bootstrap.Modal(modalEl, { backdrop: 'static', keyboard: true });
+        guardSave(modalEl);
 
         // Save button handler
         const saveBtn = document.getElementById(modalId + '-save');
+        const form = document.getElementById(modalId + '-form');
         saveBtn.addEventListener('click', async function() {
             const form = document.getElementById(modalId + '-form');
             const formData = new FormData(form);
@@ -302,7 +317,7 @@
             // Handle checkboxes
             fields.forEach(function(field) {
                 if (field.type === 'checkbox') {
-                    result[field.name] = form.querySelector('[name="' + field.name + '"]')?.checked || false;
+                    result[field.name] = form.elements.namedItem(field.name)?.checked || false;
                 }
             });
 
@@ -310,7 +325,7 @@
             let valid = true;
             fields.forEach(function(field) {
                 if (field.required) {
-                    const input = form.querySelector('[name="' + field.name + '"]');
+                    const input = form.elements.namedItem(field.name);
                     if (!input.value.trim()) {
                         valid = false;
                         input.classList.add('is-invalid');
@@ -320,29 +335,35 @@
                 }
             });
 
-            if (!valid) {
+            if (!valid || !form.reportValidity()) {
                 DashboardModals.showWarning(window.__('modal.validationError'));
                 return;
             }
 
             if (config.onSave) {
+                if(modalEl.dataset.saving==='true')return;
                 // Show loading state while the (possibly async) save runs.
                 if (window.DashboardLoading) window.DashboardLoading.setButton(saveBtn, true, __('modal.saving'));
+                saving(modalEl,true);
                 try {
                     const saveResult = config.onSave(result);
                     const resolved = saveResult && typeof saveResult.then === 'function' ? await saveResult : saveResult;
                     if (resolved !== false) {
-                        bsModal.hide();
+                        saving(modalEl,false);
+                        closeModal(bsModal,modalEl);
                     }
                 } catch (e) {
-                    console.error('[FormModal] onSave threw:', e);
+                    saveError(modalEl,e);
                 } finally {
+                    saving(modalEl,false);
                     if (window.DashboardLoading) window.DashboardLoading.setButton(saveBtn, false);
                 }
             } else {
-                bsModal.hide();
+                closeModal(bsModal,modalEl);
             }
         });
+
+        form.querySelectorAll('.mb-3').forEach((wrapper,index)=>{const input=wrapper.querySelector('input,textarea,select');if(input){input.id=modalId+'-field-'+index;wrapper.querySelectorAll('label').forEach(label=>label.htmlFor=input.id);}});
 
         // JSON mode switch handler
         if (config.jsonModeCallback) {
@@ -350,8 +371,10 @@
             if (jsonSwitchBtn) {
                 jsonSwitchBtn.addEventListener('click', function(e) {
                     e.preventDefault();
-                    bsModal.hide();
-                    config.jsonModeCallback();
+                    closeModal(bsModal,modalEl);
+                    const draft=Object.fromEntries(new FormData(form));
+                    fields.filter(field=>field.type==='checkbox').forEach(field=>draft[field.name]=form.querySelector('[name="'+field.name+'"]').checked);
+                    config.jsonModeCallback(draft);
                 });
             }
         }
@@ -463,10 +486,10 @@
         const idInputHtml = editableId ? `
             <div style="padding:14px 24px 0 24px;background:#fff;">
                 <div style="display:flex;align-items:center;gap:10px;">
-                    <label style="font-weight:500;font-size:13px;color:#334155;white-space:nowrap;min-width:60px;">${editableId.label || 'ID'}</label>
+                    <label style="font-weight:500;font-size:13px;color:#334155;white-space:nowrap;min-width:60px;">${e(editableId.label || 'ID')}</label>
                     <input type="text" class="form-control" id="${modalId}-id-input"
-                           value="${editableId.value || ''}"
-                           placeholder="${editableId.placeholder || ''}"
+                           value="${e(editableId.value || '')}"
+                           placeholder="${e(editableId.placeholder || '')}"
                            ${idReadOnly ? 'readonly aria-readonly="true"' : ''}
                            style="border-radius:8px;padding:8px 12px;font-size:14px;border:1.5px solid #e2e8f0;transition:border-color 0.2s,box-shadow 0.2s;${idReadOnly ? 'background:#f8fafc;color:#64748b;cursor:not-allowed;' : ''}"
                            onfocus="this.style.borderColor='#6366f1';this.style.boxShadow='0 0 0 3px rgba(99,102,241,0.1)'"
@@ -485,13 +508,13 @@
                                 <span style="display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;background:linear-gradient(135deg,#6366f1,#818cf8);color:#fff;font-size:16px;">
                                     <i class="bi bi-file-code"></i>
                                 </span>
-                                ${title}
+                                ${e(title)}
                             </h5>
                             <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                         </div>
                         <div class="modal-body" style="padding:0;">
                             ${idInputHtml}
-                            ${config.hint ? `<div style="margin:10px 24px 0 24px;padding:10px 14px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;font-size:12px;color:#0369a1;display:flex;align-items:flex-start;gap:8px;"><i class="bi bi-info-circle" style="font-size:14px;margin-top:1px;flex-shrink:0;"></i><span>${config.hint}</span></div>` : ''}
+                            ${config.hint ? `<div style="margin:10px 24px 0 24px;padding:10px 14px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;font-size:12px;color:#0369a1;display:flex;align-items:flex-start;gap:8px;"><i class="bi bi-info-circle" style="font-size:14px;margin-top:1px;flex-shrink:0;"></i><span>${e(config.hint)}</span></div>` : ''}
                             <div id="${modalId}-editor" style="height:${editableId ? (config.hint ? '430' : '460') : (config.hint ? '470' : '500')}px;border:none;"></div>
                         </div>
                         <div class="modal-footer" style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:14px 24px;gap:8px;">
@@ -527,7 +550,8 @@
         document.body.insertAdjacentHTML('beforeend', modalHtml);
 
         const modalEl = document.getElementById(modalId);
-        const bsModal = new bootstrap.Modal(modalEl, { backdrop: 'static', keyboard: false });
+        const bsModal = new bootstrap.Modal(modalEl, { backdrop: 'static', keyboard: true });
+        guardSave(modalEl);
 
         // Initialize Monaco Editor with Schema
         let editor = null;
@@ -541,6 +565,7 @@
             ? window.LazyMonacoLoader.ensure()
             : (window.__monacoReady || Promise.resolve());
         Promise.all([monacoReadyPromise, schemaPromise]).then(function(results) {
+            if(!modalEl.isConnected)return;
             const monacoReady = typeof monaco !== 'undefined' && monaco.editor;
             const schema = results[1];
 
@@ -575,7 +600,7 @@
                 const editorContainer = document.getElementById(modalId + '-editor');
                 editorContainer.innerHTML = `
                     <textarea class="form-control" id="${modalId}-textarea" style="width:100%;height:100%;border:none;font-family:monospace;font-size:13px;padding:16px;resize:none;background:#f8f9fa;"
-                        ${readOnly ? 'readonly' : ''}>${jsonContent}</textarea>
+                        ${readOnly ? 'readonly' : ''}>${e(jsonContent)}</textarea>
                 `;
                 return Promise.resolve();
             }
@@ -586,7 +611,7 @@
             if (editorContainer) {
                 editorContainer.innerHTML = `
                     <textarea class="form-control" id="${modalId}-textarea" style="width:100%;height:100%;border:none;font-family:monospace;font-size:13px;padding:16px;resize:none;background:#f8f9fa;"
-                        ${readOnly ? 'readonly' : ''}>${jsonContent}</textarea>
+                        ${readOnly ? 'readonly' : ''}>${e(jsonContent)}</textarea>
                 `;
             }
         });
@@ -618,23 +643,27 @@
                     }
 
                     if (config.onSave) {
+                        if(modalEl.dataset.saving==='true')return;
                         // Show loading state on the save button while the async save runs.
                         // The onSave callback may be sync (return boolean) or async (return Promise<boolean>).
                         if (window.DashboardLoading) window.DashboardLoading.setButton(saveBtn, true, __('modal.saving'));
+                        saving(modalEl,true);
                         try {
                             const saveResult = config.onSave(parsed, newId);
                             const resolved = saveResult && typeof saveResult.then === 'function' ? await saveResult : saveResult;
                             if (resolved !== false) {
-                                bsModal.hide();
+                                saving(modalEl,false);
+                                closeModal(bsModal,modalEl);
                             }
                         } catch (e) {
                             // onSave threw - leave modal open so user can fix and retry
-                            console.error('[JsonModal] onSave threw:', e);
+                            saveError(modalEl,e);
                         } finally {
+                            saving(modalEl,false);
                             if (window.DashboardLoading) window.DashboardLoading.setButton(saveBtn, false);
                         }
                     } else {
-                        bsModal.hide();
+                        closeModal(bsModal,modalEl);
                     }
                 } catch (e) {
                     DashboardModals.showError(window.__('modal.invalidJson') + e.message);
@@ -644,6 +673,7 @@
 
         // Remove modal on hide
         modalEl.addEventListener('hidden.bs.modal', function() {
+            window.DashboardMonacoEditor?.dispose?.(modalId+'-editor');
             modalEl.remove();
         });
 

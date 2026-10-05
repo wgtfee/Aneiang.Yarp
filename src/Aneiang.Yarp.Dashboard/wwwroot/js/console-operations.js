@@ -1,0 +1,29 @@
+(function () {
+    'use strict';
+    let pending = null;
+    function post(ctx, path, body) { return ctx.api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
+    async function render(ctx) {
+        if (!ctx.can('IAM.Administration')) { document.getElementById('content').textContent = (window.SecurityText?.literal('需要 IAM 管理权限才能查看运维状态与执行归档。') ?? '需要 IAM 管理权限才能查看运维状态与执行归档。'); return; }
+        const data = await ctx.api('/operations/diagnostics'); if (!ctx.isCurrent()) return;
+        const host = document.getElementById('content');
+        host.innerHTML = (window.SecurityText?.literal('<h3>账号、会话与留存</h3><dl class="user-details"><dt>审计记录</dt><dd>') ?? '<h3>账号、会话与留存</h3><dl class="user-details"><dt>审计记录</dt><dd>') + data.auditCount + (window.SecurityText?.literal('</dd><dt>有效登录会话</dt><dd>') ?? '</dd><dt>有效登录会话</dt><dd>') + data.activeSessions + (window.SecurityText?.literal('</dd><dt>管理员 MFA</dt><dd>') ?? '</dd><dt>管理员 MFA</dt><dd>') + (data.requireAdministratorMfa ? (window.SecurityText?.literal('强制注册') ?? '强制注册') : (window.SecurityText?.literal('按账号启用') ?? '按账号启用')) + (window.SecurityText?.literal('</dd><dt>账号邮件</dt><dd>') ?? '</dd><dt>账号邮件</dt><dd>') + (data.accountMailConfigured ? (window.SecurityText?.literal('已配置（实际投递需查询队列结果）') ?? '已配置（实际投递需查询队列结果）') : (window.SecurityText?.literal('尚未配置') ?? '尚未配置')) + (window.SecurityText?.literal('</dd><dt>审计 / 会话保留</dt><dd>') ?? '</dd><dt>审计 / 会话保留</dt><dd>') + data.auditRetentionDays + ' / ' + data.sessionRetentionDays + (window.SecurityText?.literal(' 天</dd></dl><h3>账号邮件队列</h3>') ?? ' 天</dd></dl><h3>账号邮件队列</h3>') + ctx.table([(window.SecurityText?.literal('状态') ?? '状态'), (window.SecurityText?.literal('数量') ?? '数量')], data.accountDeliveries.map(x => '<tr><td>' + ctx.esc(x.status) + '</td><td>' + x.count + '</td></tr>'))
+            + (window.SecurityText?.literal('<h3>归档与清理</h3><p>先导出最多 500 条到受控存储，核对 SHA256 后明确确认清理。只处理保留窗口之前的审计或已结束会话，当前登录不会被归档。</p><div class="drawer-actions"><button class="secondary" id="archive-export">准备并下载归档</button>') ?? '<h3>归档与清理</h3><p>先导出最多 500 条到受控存储，核对 SHA256 后明确确认清理。只处理保留窗口之前的审计或已结束会话，当前登录不会被归档。</p><div class="drawer-actions"><button class="secondary" id="archive-export">准备并下载归档</button>') + (pending ? (window.SecurityText?.literal('<button class="danger" id="archive-confirm">确认已保存后清理</button>') ?? '<button class="danger" id="archive-confirm">确认已保存后清理</button>') : '') + '</div><p role="status" id="archive-status">' + (pending ? ctx.esc((window.SecurityText?.literal('待确认批次 ') ?? '待确认批次 ') + pending.id + ' · ' + pending.count + (window.SecurityText?.literal(' 条 · SHA256 ') ?? ' 条 · SHA256 ') + pending.manifestHash) : '') + '</p>';
+        host.querySelector('#archive-export').onclick = () => ctx.formDialog((window.SecurityText?.literal('准备受控归档') ?? '准备受控归档'), [{ key: 'kind', label: (window.SecurityText?.literal('归档类型') ?? '归档类型'), options: [{ value: 'Audit', label: (window.SecurityText?.literal('IAM 审计') ?? 'IAM 审计') }, { value: 'Session', label: (window.SecurityText?.literal('已结束 IAM 会话') ?? '已结束 IAM 会话') }] }, { key: 'cutoff', label: (window.SecurityText?.literal('截止日期（UTC）') ?? '截止日期（UTC）'), type: 'date', required: true, value: new Date(Date.now() - (Math.max(data.auditRetentionDays, data.sessionRetentionDays) + 1) * 86400000).toISOString().slice(0, 10) }], async values => {
+            const archive = await post(ctx, '/operations/archives', { kind: values.kind, cutoff: values.cutoff + 'T00:00:00Z' });
+            const bytes = new TextEncoder().encode(archive.payload), hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(x => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+            if (hash !== archive.manifestHash) throw new Error((window.SecurityText?.literal('归档摘要不匹配，未下载或清理。') ?? '归档摘要不匹配，未下载或清理。'));
+            const url = URL.createObjectURL(new Blob([JSON.stringify(archive, null, 2)], { type: 'application/json' })), a = document.createElement('a'); a.href = url; a.download = 'iam-' + archive.kind.toLowerCase() + '-' + archive.id + '.json'; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+            pending = archive; await ctx.reload();
+        });
+        host.querySelector('#archive-confirm')?.addEventListener('click', () => {
+            const archive = pending;
+            ctx.formDialog((window.SecurityText?.literal('确认归档已保存并清理原记录') ?? '确认归档已保存并清理原记录'), [{ key: 'archiveLocation', label: (window.SecurityText?.literal('受控存储位置或归档编号') ?? '受控存储位置或归档编号'), required: true, maxLength: 500 }, { key: 'confirmed', label: (window.SecurityText?.literal('归档确认') ?? '归档确认'), options: [{ value: 'false', label: (window.SecurityText?.literal('尚未确认（不会清理）') ?? '尚未确认（不会清理）') }, { value: 'true', label: (window.SecurityText?.literal('已保存归档并核对完整文件与 SHA256') ?? '已保存归档并核对完整文件与 SHA256') }] }], async values => {
+                if (values.confirmed !== 'true') throw new Error((window.SecurityText?.literal('请先完成受控保存和核验，再确认清理。') ?? '请先完成受控保存和核验，再确认清理。'));
+                await post(ctx, '/operations/archives/' + encodeURIComponent(archive.id) + '/confirm', { manifestHash: archive.manifestHash, archiveLocation: values.archiveLocation }); pending = null; await ctx.reload();
+            });
+            document.getElementById('formDialogHint').textContent = archive.count + (window.SecurityText?.literal(' 条 · 批次 ') ?? ' 条 · 批次 ') + archive.id + (window.SecurityText?.literal('。清理后从受控归档中查询，不会自动恢复数据库中的旧权限或会话。') ?? '。清理后从受控归档中查询，不会自动恢复数据库中的旧权限或会话。');
+        });
+        document.getElementById('summary').textContent = (window.SecurityText?.literal('IAM 服务时间：') ?? 'IAM 服务时间：') + new Date(data.serverTime).toLocaleString(window.__dashboard?.CURRENT_LOCALE||'zh-CN');
+    }
+    window.SecurityOperations = { render };
+}());

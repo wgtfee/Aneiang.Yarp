@@ -1,0 +1,20 @@
+#delivery-panel .delivery-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; padding:16px 0; margin:0; border-block:1px solid #e5ebf3; }
+#delivery-panel .delivery-summary dt { color:#52647d; font-size:13px; }
+#delivery-panel .delivery-summary dd { margin:6px 0 0; color:#172033; font-size:24px; font-weight:600; font-variant-numeric:tabular-nums; }
+#delivery-panel .delivery-notice:not(:empty) { margin:12px 0; padding:12px; background:#eff6ff; color:#244a75; border:1px solid #c8dcf2; border-radius:8px; }
+#delivery-panel .delivery-filters { display:flex; flex-wrap:wrap; align-items:end; gap:12px; margin:20px 0 16px; }
+#delivery-panel .delivery-filter-field { display:flex; flex-direction:column; gap:6px; color:#52647d; font-size:13px; }
+#delivery-panel .delivery-filters input { width:300px; max-width:100%; }
+#delivery-panel .delivery-table { overflow:auto; }
+#delivery-panel table { min-width:1120px; }
+#delivery-panel .delivery-target { max-width:240px; overflow-wrap:anywhere; white-space:normal; }
+#delivery-panel .delivery-failure { max-width:240px; white-space:normal; }
+#delivery-panel .delivery-row-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+#delivery-panel .delivery-row-actions small { max-width:150px; white-space:normal; }
+#delivery-panel .delivery-pagination { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:12px; margin-top:16px; }
+#delivery-panel .delivery-empty { padding:32px 16px; text-align:center; color:#52647d; background:#f7f9fc; }
+@media(max-width:600px) {
+    #delivery-panel .delivery-filter-field { flex:1 1 100%; min-width:0; }
+    #delivery-panel .delivery-filters input { width:100%; }
+    #delivery-panel .delivery-pagination { justify-content:flex-start; }
+}

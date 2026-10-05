@@ -1,0 +1,87 @@
+@if (ViewBag.ConsoleArea as string == "Security")
+{
+
+<!-- Security header -->
+        <header><div><h2 id="title">@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "用户管理")</h2><div class="muted">@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "管理平台用户、角色与系统访问权限。")</div></div><div class="auth-box"><button class="secondary" id="changeOwnPassword">@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "修改我的密码")</button><button class="secondary" id="enableOwnMfa">@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "设置我的 MFA")</button><button class="secondary" id="logoutIam">@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "退出登录")</button><button class="secondary" id="refresh">@Aneiang.Yarp.Dashboard.Infrastructure.I18n.DashboardI18n.SecurityLiteral(ViewBag.Locale, "刷新")</button></div></header>
+<!-- /Security header -->
+}
+else
+{
+        @if (ViewBag.CurrentPage as string != "login")
+        {
+            var pgName = ViewBag.CurrentPage as string ?? "overview";
+            var pgPrefix = ViewBag.DashboardRoutePrefix as string ?? "apigateway";
+            var pgIsEn = (ViewBag.Locale as string) == "en-US";
+            var pageTitles = new System.Collections.Generic.Dictionary<string, string>
+            {
+                {"overview", pgIsEn ? "Overview" : "总览"},
+                {"clusters", pgIsEn ? "Clusters" : "服务集群"},
+                {"routes", pgIsEn ? "Routes" : "路由配置"},
+                {"stats", pgIsEn ? "Statistics" : "访问统计"},
+                {"logs", pgIsEn ? "Logs" : "日志"},
+                {"circuits", pgIsEn ? "Circuit Breaker" : "熔断状态"},
+                {"notifications", pgIsEn ? "Notification Center" : "通知中心"},
+                {"healthcheck", pgIsEn ? "Health Check" : "健康检查"},
+                {"waf", pgIsEn ? "WAF Firewall" : "WAF 防火墙"},
+                {"policies", pgIsEn ? "Policy Management" : "策略管理"},
+                {"plugins", pgIsEn ? "Plugin Management" : "插件管理"},
+                {"history", pgIsEn ? "Configuration History" : "配置历史"},
+                {"audit", pgIsEn ? "Audit Log" : "审计日志"},
+                {"deployment", pgIsEn ? "Deployment" : "运行模式"},
+                {"settings", pgIsEn ? "Settings" : "设置"},
+                {"ai", pgIsEn ? "AI Assistant" : "AI 助手"}
+            };
+            var pageIcons = new System.Collections.Generic.Dictionary<string, string>
+            {
+                {"overview", "bi-speedometer2"},
+                {"clusters", "bi-diagram-3"},
+                {"routes", "bi-signpost-split"},
+                {"stats", "bi-bar-chart-line"},
+                {"logs", "bi-journal-text"},
+                {"circuits", "bi-lightning-charge"},
+                {"notifications", "bi-bell"},
+                {"healthcheck", "bi-heart-pulse"},
+                {"waf", "bi-shield-lock"},
+                {"policies", "bi-sliders"},
+                {"plugins", "bi-puzzle"},
+                {"history", "bi-clock-history"},
+                {"audit", "bi-shield-check"},
+                {"deployment", "bi-rocket-takeoff"},
+                {"settings", "bi-gear"},
+                {"ai", "bi-robot"}
+            };
+            var pageTitle = pageTitles.ContainsKey(pgName) ? pageTitles[pgName] : pgName;
+            var pageIcon = pageIcons.ContainsKey(pgName) ? pageIcons[pgName] : "bi-app-indicator";
+            var parentGroup = "";
+            if (new[] { "clusters", "routes" }.Contains(pgName)) parentGroup = pgIsEn ? "Gateway" : "网关管理";
+            if (pgName == "overview") parentGroup = "";
+            if (new[] { "stats", "logs", "circuits", "notifications", "healthcheck" }.Contains(pgName)) parentGroup = pgIsEn ? "Monitoring" : "监控运维";
+            if (new[] { "waf", "policies", "plugins" }.Contains(pgName)) parentGroup = pgIsEn ? "Security" : "安全策略";
+            if (new[] { "history", "audit", "settings" }.Contains(pgName)) parentGroup = pgIsEn ? "System" : "系统管理";
+
+            <div class="page-header">
+                <div class="page-header-row">
+                    <div class="page-header-left">
+                        <div class="page-breadcrumb">
+                            <a href="/@pgPrefix/">@((ViewBag.Locale as string) == "en-US" ? "Dashboard" : "仪表盘")</a>
+                            @if (!string.IsNullOrEmpty(parentGroup))
+                            {
+                                <span class="separator"><i class="bi bi-chevron-right"></i></span>
+                                <span>@parentGroup</span>
+                            }
+                            <span class="separator"><i class="bi bi-chevron-right"></i></span>
+                            <span class="current">@pageTitle</span>
+                        </div>
+                        <h1 class="page-title">
+                            <i class="bi @pageIcon"></i>
+                            @pageTitle
+                        </h1>
+                    </div>
+                    <div class="page-header-right">
+                        <span class="refresh-badge" style="font-size:12px;">@((ViewBag.Locale as string) == "en-US" ? "Gateway Console" : "网关控制台")</span>
+                    </div>
+                </div>
+            </div>
+        }
+
+}

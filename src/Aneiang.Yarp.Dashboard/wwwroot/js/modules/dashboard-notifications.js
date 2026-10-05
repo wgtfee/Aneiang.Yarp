@@ -52,6 +52,8 @@
 
         init: function() {
             if (this.initialized) return;
+            this.scope = window.DashboardLifecycle.scope();
+            this.initialized = true;
             this._renderNotifTypeFilter();
             this._renderRuleEventTypes();
             this.setupEvents();
@@ -82,7 +84,7 @@
             });
 
             // Re-attach the change listener
-            select.addEventListener('change', function() {
+            self.scope.on(select, 'change', function() {
                 self.applyFilters();
             });
         },
@@ -209,11 +211,15 @@
 
         setupEvents: function() {
             var self = this;
-            document.addEventListener('dashboard:ready', function() {
+            self.scope.on(document, 'keydown', function(event) {
+                const item = event.target.closest('.notification-item');
+                if (item && event.target === item && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); self.toggleNotification(item); }
+            });
+            self.scope.on(document, 'dashboard:ready', function() {
                 // Auto refresh every 30 seconds
                 if (self.autoRefreshInterval) clearInterval(self.autoRefreshInterval);
-                self.autoRefreshInterval = setInterval(function() {
-                    self.loadSummary();
+                self.autoRefreshInterval = self.scope.every(function() {
+                    return self.loadSummary();
                 }, 30000);
             });
         },
@@ -221,7 +227,7 @@
         setupTabs: function() {
             var self = this;
             document.querySelectorAll('.nav-tab-btn[data-tab]').forEach(function(btn) {
-                btn.addEventListener('click', function() {
+                self.scope.on(btn, 'click', function() {
                     var tab = this.getAttribute('data-tab');
                     self.switchTab(tab);
                 });
@@ -239,62 +245,29 @@
         },
 
         loadAll: function() {
-            this.loadSummary();
-            this.loadHistory();
-            this.loadSettings();
+            return Promise.all([this.loadSummary(), this.loadHistory(), this.loadSettings()]);
         },
 
-        loadSummary: async function() {
-            try {
-                var resp = await DashboardApi.get('/api/notifications/summary');
-                if (resp) {
-                    this._data.summary = resp;
-                    this.renderSummary(resp);
-                }
-            } catch (e) {
-                console.error('[Notification] Load summary failed:', e);
-            }
+        loadSummary: function() {
+            return this.scope.read('summary', options => DashboardApi.get('/api/notifications/summary', null, options), data => {
+                this._data.summary = data; this.renderSummary(data);
+            }, document.getElementById('notif-total-count')?.parentElement, () => this.loadSummary());
         },
 
-        loadHistory: async function(page, silent) {
+        loadHistory: function(page, silent) {
             if (page) this.currentPage = page;
-
-            try {
-                if (!silent) this.showHistoryLoading(true);
-
-                var params = {
-                    page: this.currentPage,
-                    pageSize: this.pageSize,
-                    eventType: this.currentFilters.eventType || undefined,
-                    dateStart: this.currentFilters.dateStart || undefined,
-                    dateEnd: this.currentFilters.dateEnd || undefined
-                };
-                var resp = await DashboardApi.get('/api/notifications/history', params);
-                if (resp) {
-                    // Client-side keyword search + date range fallback
-                    var entries = resp.entries || [];
-                    if (this.currentFilters.keyword) {
-                        var kw = this.currentFilters.keyword.toLowerCase();
-                        entries = entries.filter(function(e) {
-                            return (e.title && e.title.toLowerCase().indexOf(kw) >= 0) ||
-                                   (e.message && e.message.toLowerCase().indexOf(kw) >= 0) ||
-                                   (e.eventType && e.eventType.toLowerCase().indexOf(kw) >= 0) ||
-                                   (e.clusterId && e.clusterId.toLowerCase().indexOf(kw) >= 0) ||
-                                   (e.routeId && e.routeId.toLowerCase().indexOf(kw) >= 0) ||
-                                   (e.clientIp && e.clientIp.toLowerCase().indexOf(kw) >= 0);
-                        });
-                    }
-
-                    this._data.history = entries;
-                    this.renderHistory({ entries: entries, total: resp.total, page: resp.page, pageSize: resp.pageSize });
+            const filters = { ...this.currentFilters };
+            const params = { page: this.currentPage, pageSize: this.pageSize,
+                eventType: filters.eventType, dateStart: filters.dateStart, dateEnd: filters.dateEnd };
+            return this.scope.read('history', options => DashboardApi.get('/api/notifications/history', params, options), data => {
+                let entries = data.entries || [];
+                if (filters.keyword) {
+                    const keyword = filters.keyword.toLowerCase();
+                    entries = entries.filter(entry => ['title','message','eventType','clusterId','routeId','clientIp']
+                        .some(key => String(entry[key] || '').toLowerCase().includes(keyword)));
                 }
-            } catch (e) {
-                console.error('[Notification] Load history failed:', e);
-                if (!silent) {
-                    var container = document.getElementById('notif-history-list');
-                    if (container) container.innerHTML = '<div class="empty-state"><i class="bi bi-exclamation-triangle-fill" style="color:#ef4444;"></i><p>' + (__('notif.loadFailed') || '加载失败') + '</p></div>';
-                }
-            }
+                this._data.history = entries; this.renderHistory({ ...data, entries });
+            }, document.getElementById('notif-history-list'), () => this.loadHistory(params.page, silent));
         },
 
         showHistoryLoading: function(show) {
@@ -304,21 +277,17 @@
             }
         },
 
-        loadSettings: async function() {
-            try {
-                var resp = await DashboardApi.get('/api/notifications/settings');
-                if (resp) {
-                    this._data.settings = resp;
-                    this._data.channels = resp.channels || [];
-                    this._data.rules = resp.rules || [];
-                    this._data.globalSettings = resp.globalSettings || {};
-                    this.renderChannels(this._data.channels);
-                    this.renderRules(this._data.rules);
-                    this.renderSettings(this._data.globalSettings);
-                }
-            } catch (e) {
-                console.error('[Notification] Load settings failed:', e);
-            }
+        loadSettings: function() {
+            return this.scope.read('settings', options => DashboardApi.get('/api/notifications/settings', null, options), data => {
+                this._data.settings = data; this._data.channels = data.channels || []; this._data.rules = data.rules || [];
+                this._data.globalSettings = data.globalSettings || {};
+                this.renderChannels(this._data.channels); this.renderRules(this._data.rules); this.renderSettings(this._data.globalSettings);
+                window.DashboardLifecycle.applyCapabilities();
+            }, document.getElementById('notif-channels-list') || document.querySelector('main'), () => this.loadSettings());
+        },
+
+        destroy: function() {
+            this.scope?.destroy(); clearTimeout(this._keywordTimer); this.initialized = false;
         },
 
         renderSummary: function(data) {
@@ -366,8 +335,8 @@
             if (entries.length === 0) {
                 var hasFilter = this.currentFilters.eventType || this.currentFilters.keyword || this.currentFilters.dateStart || this.currentFilters.dateEnd;
                 var emptyMsg = hasFilter
-                    ? '<p>' + (__('notif.emptyFilter') || '没有符合筛选条件的记录') + '</p><small style="color:#94a3b8;">' + (__('notif.emptyFilterHint') || '请尝试调整筛选条件或清除筛选') + '</small>'
-                    : '<p>' + (__('notif.emptyHistory') || '暂无通知记录') + '</p><small style="color:#94a3b8;">' + (__('notif.emptyHistoryHint') || '通知事件将在中间件触发后自动记录，或点击"生成测试"创建测试数据') + '</small>';
+                    ? '<p>' + (__('notif.emptyFilter') || '没有符合筛选条件的记录') + '</p><small style="color:#596579;">' + (__('notif.emptyFilterHint') || '请尝试调整筛选条件或清除筛选') + '</small>'
+                    : '<p>' + (__('notif.emptyHistory') || '暂无通知记录') + '</p><small style="color:#596579;">' + (__('notif.emptyHistoryHint') || '通知事件将在中间件触发后自动记录，或点击"生成测试"创建测试数据') + '</small>';
                 container.innerHTML = '<div class="empty-state"><i class="bi bi-bell"></i>' + emptyMsg + '</div>';
                 this.renderPagination(total, page, pageSize);
                 return;
@@ -386,7 +355,7 @@
                 // Channel chips
                 var channelChips = '';
                 if (entry.notifiedChannels && entry.notifiedChannels.length > 0) {
-                    channelChips = '<span style="font-size:11px;color:#94a3b8;margin-left:8px;">' +
+                    channelChips = '<span style="font-size:11px;color:#596579;margin-left:8px;">' +
                         entry.notifiedChannels.map(function(c) { return '<span style="background:#e0e7ff;padding:1px 6px;border-radius:4px;margin-left:4px;color:#4338ca;">' + DashboardUtils.escapeHtml(c) + '</span>'; }).join('') +
                         '</span>';
                 }
@@ -394,13 +363,13 @@
                 var deliveryIcon = '';
                 if (entry.notifiedChannels && entry.notifiedChannels.length > 0) {
                     deliveryIcon = entry.deliverySuccess
-                        ? '<i class="bi bi-check-circle-fill" style="color:#16a34a;font-size:12px;margin-left:4px;" title="' + __('notif.pushSuccess') + '"></i>'
+                        ? '<i class="bi bi-check-circle-fill" style="color:#047857;font-size:12px;margin-left:4px;" title="' + __('notif.pushSuccess') + '"></i>'
                         : '<i class="bi bi-x-circle-fill" style="color:#dc2626;font-size:12px;margin-left:4px;" title="' + __('notif.pushFailed') + '"></i>';
                 }
 
-                html += '<div class="notification-item" onclick="NotificationModule.toggleNotification(this)" data-id="' + entry.id + '">' +
+                html += '<div class="notification-item" role="button" tabindex="0" aria-expanded="false" onclick="NotificationModule.toggleNotification(this)" data-id="' + DashboardUtils.escapeHtml(entry.id) + '">' +
                     '<span class="notif-time">' + time + '</span>' +
-                    '<span class="notif-badge" style="background:#f1f5f9;color:#475569;">' + evtLabel + '</span>' +
+                    '<span class="notif-badge" style="background:#f1f5f9;color:#475569;">' + DashboardUtils.escapeHtml(evtLabel) + '</span>' +
                     '<span class="notif-message">' + DashboardUtils.escapeHtml(entry.title) + '</span>' +
                     channelChips + deliveryIcon +
                     '<i class="bi bi-chevron-right notif-arrow"></i>' +
@@ -425,7 +394,7 @@
             if (entry.attemptCount != null) html += '<div style="margin-top:4px;"><strong>' + (__('notif.detail.attempts') || 'Attempts') + ':</strong> ' + entry.attemptCount + '</div>';
             if (entry.lastStatusCode != null) html += '<div style="margin-top:4px;"><strong>' + (__('notif.detail.statusCode') || 'Status') + ':</strong> ' + entry.lastStatusCode + '</div>';
             // Show notification ID for debugging
-            if (entry.id) html += '<div style="margin-top:8px;font-size:10px;color:#94a3b8;"><strong>ID:</strong> <code style="font-size:10px;">' + entry.id + '</code></div>';
+            if (entry.id) html += '<div style="margin-top:8px;font-size:10px;color:#596579;"><strong>ID:</strong> <code style="font-size:10px;">' + DashboardUtils.escapeHtml(entry.id) + '</code></div>';
             return html;
         },
 
@@ -438,7 +407,7 @@
             // Always show pagination info, even for single page
             if (total <= pageSize && totalPages <= 1) {
                 container.innerHTML = total > 0
-                    ? '<div style="text-align:center;padding:12px;color:#94a3b8;font-size:13px;">' + (__('notif.allRecords') || '共 {0} 条记录').replace('{0}', total) + '</div>'
+                    ? '<div style="text-align:center;padding:12px;color:#596579;font-size:13px;">' + (__('notif.allRecords') || '共 {0} 条记录').replace('{0}', total) + '</div>'
                     : '';
                 return;
             }
@@ -454,7 +423,7 @@
 
             if (start > 1) {
                 html += '<button class="pagination-btn" onclick="NotificationModule.loadHistory(1)">1</button>';
-                if (start > 2) html += '<span style="padding:0 6px;color:#94a3b8;font-size:13px;">...</span>';
+                if (start > 2) html += '<span style="padding:0 6px;color:#596579;font-size:13px;">...</span>';
             }
 
             for (var i = start; i <= end; i++) {
@@ -462,7 +431,7 @@
             }
 
             if (end < totalPages) {
-                if (end < totalPages - 1) html += '<span style="padding:0 6px;color:#94a3b8;font-size:13px;">...</span>';
+                if (end < totalPages - 1) html += '<span style="padding:0 6px;color:#596579;font-size:13px;">...</span>';
                 html += '<button class="pagination-btn" onclick="NotificationModule.loadHistory(' + totalPages + ')">' + totalPages + '</button>';
             }
 
@@ -471,7 +440,7 @@
                 '<i class="bi bi-chevron-right"></i></button>';
 
             // Page jump
-            html += '<span style="margin-left:12px;font-size:12px;color:#94a3b8;">' +
+            html += '<span style="margin-left:12px;font-size:12px;color:#596579;">' +
                 '<span>' + (__('notif.page') || '第') + ' </span>' +
                 '<input type="number" class="pagination-jump" id="notif-page-jump" value="' + page + '" min="1" max="' + totalPages + '" style="width:50px;text-align:center;border:1px solid #e2e8f0;border-radius:6px;padding:4px 6px;font-size:13px;" onkeydown="NotificationModule._onPageJump(event)">' +
                 '<span> / ' + totalPages + ' ' + (__('notif.pageUnit') || '页') + '</span>' +
@@ -505,21 +474,21 @@
                 var icon = ch.type === 'DingTalk' ? 'bi-chat-dots-fill' : 'bi-link-45deg';
                 var disabledClass = ch.enabled ? '' : 'disabled';
 
-                html += '<div class="channel-card ' + disabledClass + '" data-id="' + ch.id + '">' +
+                html += '<div class="channel-card ' + disabledClass + '" data-id="' + DashboardUtils.escapeHtml(ch.id) + '">' +
                     '<div class="channel-header">' +
                     '<div class="channel-icon ' + iconClass + '"><i class="bi ' + icon + '"></i></div>' +
                     '<div class="channel-info">' +
                     '<div class="channel-name">' + DashboardUtils.escapeHtml(ch.name) + '</div>' +
-                    '<div class="channel-type">' + ch.type + (ch.hasSecret ? ' • Secret' : '') + '</div>' +
+                    '<div class="channel-type">' + DashboardUtils.escapeHtml(ch.type) + (ch.hasSecret ? ' • Secret' : '') + '</div>' +
                     '</div>' +
                     '</div>' +
                     '<div class="channel-url" title="' + DashboardUtils.escapeHtml(ch.url) + '">' + DashboardUtils.escapeHtml(ch.url) + '</div>' +
                     '<div class="channel-actions">' +
-                    '<button class="btn btn-sm btn-outline-primary" onclick="NotificationModule.testChannel(\'' + ch.id + '\')">' +
+                    '<button data-gateway-edit class="btn btn-sm btn-outline-primary" aria-label="' + __('a11y.channelTest') + '" onclick="NotificationModule.testChannel(\'' + DashboardUtils.escapeJsAttribute(ch.id) + '\')">' +
                     '<i class="bi bi-send"></i></button>' +
-                    '<button class="btn btn-sm btn-outline-secondary" onclick="NotificationModule.editChannel(\'' + ch.id + '\')">' +
+                    '<button data-gateway-edit class="btn btn-sm btn-outline-secondary" aria-label="' + __('a11y.channelEdit') + '" onclick="NotificationModule.editChannel(\'' + DashboardUtils.escapeJsAttribute(ch.id) + '\')">' +
                     '<i class="bi bi-pencil"></i></button>' +
-                    '<button class="btn btn-sm btn-outline-danger" onclick="NotificationModule.deleteChannel(\'' + ch.id + '\')">' +
+                    '<button data-gateway-edit class="btn btn-sm btn-outline-danger" aria-label="' + __('a11y.channelDelete') + '" onclick="NotificationModule.deleteChannel(\'' + DashboardUtils.escapeJsAttribute(ch.id) + '\')">' +
                     '<i class="bi bi-trash"></i></button>' +
                     '</div>' +
                     '</div>';
@@ -547,7 +516,7 @@
                     ? rule.eventTypes.map(function(e) {
                         var meta = window.NOTIF_EVENT_TYPES.find(function(m) { return m.value === e; });
                         var label = meta ? window._notifI18n(meta.i18nKey, meta.value) : e;
-                        return '<span class="rule-event-tag">' + label + '</span>';
+                        return '<span class="rule-event-tag">' + DashboardUtils.escapeHtml(label) + '</span>';
                     }).join('')
                     : '<span class="rule-event-tag">' + __('notif.allEvents') + '</span>';
 
@@ -555,7 +524,7 @@
                     .map(function(ch) { return '<span class="rule-channel-chip">' + DashboardUtils.escapeHtml(ch.name) + '</span>'; })
                     .join('');
 
-                html += '<div class="rule-card ' + disabledClass + '" data-id="' + rule.id + '">' +
+                html += '<div class="rule-card ' + disabledClass + '" data-id="' + DashboardUtils.escapeHtml(rule.id) + '">' +
                     '<div class="rule-header">' +
                     '<div>' +
                     '<span class="rule-name">' + DashboardUtils.escapeHtml(rule.name) + '</span>' +
@@ -566,15 +535,15 @@
                     '</div>' +
                     '</div>' +
                     '<div class="d-flex align-items-center gap-2">' +
-                    (rule.enabled ? '<span style="font-size:11px;color:#16a34a;background:#f0fdf4;padding:2px 8px;border-radius:10px;">' + (__('notif.enabled') || 'Enabled') + '</span>' : '<span style="font-size:11px;color:#94a3b8;background:#f1f5f9;padding:2px 8px;border-radius:10px;">' + (__('notif.disabled') || 'Disabled') + '</span>') +
+                    (rule.enabled ? '<span style="font-size:11px;color:#047857;background:#f0fdf4;padding:2px 8px;border-radius:10px;">' + (__('notif.enabled') || 'Enabled') + '</span>' : '<span style="font-size:11px;color:#596579;background:#f1f5f9;padding:2px 8px;border-radius:10px;">' + (__('notif.disabled') || 'Disabled') + '</span>') +
                     '</div>' +
                     '</div>' +
                     '<div class="rule-events">' + eventTags + '</div>' +
                     '<div class="rule-channels">' + channelChips + '</div>' +
                     '<div class="channel-actions" style="margin-top:12px;">' +
-                    '<button class="btn btn-sm btn-outline-secondary" onclick="NotificationModule.editRule(\'' + rule.id + '\')" title="' + (__('notif.editRule') || '编辑规则') + '">' +
+                    '<button data-gateway-edit class="btn btn-sm btn-outline-secondary" onclick="NotificationModule.editRule(\'' + DashboardUtils.escapeJsAttribute(rule.id) + '\')" title="' + (__('notif.editRule') || '编辑规则') + '">' +
                     '<i class="bi bi-pencil"></i></button>' +
-                    '<button class="btn btn-sm btn-outline-danger" onclick="NotificationModule.deleteRule(\'' + rule.id + '\')" title="' + (__('notif.deleteRule') || '删除规则') + '">' +
+                    '<button data-gateway-edit class="btn btn-sm btn-outline-danger" onclick="NotificationModule.deleteRule(\'' + DashboardUtils.escapeJsAttribute(rule.id) + '\')" title="' + (__('notif.deleteRule') || '删除规则') + '">' +
                     '<i class="bi bi-trash"></i></button>' +
                     '</div>' +
                     '</div>';
@@ -613,7 +582,7 @@
                 '</div>' +
                 '</div>' +
 
-                '<button class="btn btn-primary" onclick="NotificationModule.saveGlobalSettings()">' +
+                '<button data-gateway-edit class="btn btn-primary" onclick="NotificationModule.saveGlobalSettings()">' +
                 '<i class="bi bi-check-lg me-2"></i>' + __('notif.save') + '</button>';
 
             container.innerHTML = html;
@@ -621,6 +590,7 @@
 
         toggleNotification: function(el) {
             el.classList.toggle('expanded');
+            el.setAttribute('aria-expanded', String(el.classList.contains('expanded')));
         },
 
         applyFilters: function() {
@@ -709,22 +679,14 @@
             }
         },
 
-        deleteChannel: async function(id) {
+        deleteChannel: function(id) {
+            var self = this;
             window.DashboardModals.showConfirm(__('notif.deleteChannelConfirm'), async function() {
-                try {
-                    await window.DashboardApi.deleteNotificationChannel(channelId);
-                    window.DashboardModals.showSuccess(__('notif.channelDeleted'));
-                    await self.loadChannels();
-                } catch (e) { window.DashboardModals.showError(__('notif.deleteFailed')); }
-            }, null, { danger: true });
-            try {
-                await DashboardApi.delete('/api/notifications/channels/' + id);
-                this.loadSettings();
+                await DashboardApi.delete('/api/notifications/channels/' + encodeURIComponent(id));
                 DashboardModals.showToast(__('notif.deleted'), 'success');
-            } catch (e) {
-                console.error('[Notification] Delete channel failed:', e);
-                DashboardModals.showError(__('notif.deleteFailed'));
-            }
+                await self.loadSettings();
+
+            }, null, { danger: true });
         },
 
         testChannel: async function(id) {
@@ -843,22 +805,14 @@
             }
         },
 
-        deleteRule: async function(id) {
+        deleteRule: function(id) {
+            var self = this;
             window.DashboardModals.showConfirm(__('notif.deleteRuleConfirm'), async function() {
-                try {
-                    await window.DashboardApi.deleteNotificationRule(ruleId);
-                    window.DashboardModals.showSuccess(__('notif.ruleDeleted'));
-                    await self.loadRules();
-                } catch (e) { window.DashboardModals.showError(__('notif.deleteFailed')); }
-            }, null, { danger: true });
-            try {
-                await DashboardApi.delete('/api/notifications/rules/' + id);
-                this.loadSettings();
+                await DashboardApi.delete('/api/notifications/rules/' + encodeURIComponent(id));
                 DashboardModals.showToast(__('notif.deleted'), 'success');
-            } catch (e) {
-                console.error('[Notification] Delete rule failed:', e);
-                DashboardModals.showError(__('notif.deleteFailed'));
-            }
+                await self.loadSettings();
+
+            }, null, { danger: true });
         },
 
         saveGlobalSettings: async function() {
@@ -881,23 +835,14 @@
             }
         },
 
-        clearHistory: async function() {
+        clearHistory: function() {
+            var self = this;
             window.DashboardModals.showConfirm(__('notif.clearHistoryConfirm'), async function() {
-                try {
-                    await window.DashboardApi.clearNotificationHistory();
-                    window.DashboardModals.showSuccess(__('notif.clearSuccess'));
-                    await self.loadHistory();
-                } catch (e) { window.DashboardModals.showError(__('notif.clearFailed')); }
-            }, null, { danger: true });
-            try {
                 await DashboardApi.delete('/api/notifications/history');
-                this.loadHistory();
-                this.loadSummary();
                 DashboardModals.showToast(__('notif.cleared'), 'success');
-            } catch (e) {
-                console.error('[Notification] Clear history failed:', e);
-                DashboardModals.showError(__('notif.clearFailed'));
-            }
+                await self.loadHistory();
+                await self.loadSummary();
+            }, null, { danger: true });
         },
 
         testNotification: async function() {

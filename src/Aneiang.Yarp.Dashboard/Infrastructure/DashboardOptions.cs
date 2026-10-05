@@ -39,6 +39,8 @@ public enum DashboardAuthMode
 /// </example>
 public class DashboardOptions
 {
+    /// <summary>Host-owned login surface; disables local password login when configured.</summary>
+    public string? ExternalLoginUrl { get; set; }
     /// <summary>Config section name.</summary>
     public const string SectionName = "Gateway:Dashboard";
 

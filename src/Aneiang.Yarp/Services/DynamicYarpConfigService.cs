@@ -157,6 +157,9 @@ public class DynamicYarpConfigService : IDynamicYarpConfigService, IHostedServic
     public Task<RouteOperationResult> TryAddRouteConfig(RouteConfig route, string source = "dashboard", string? createdBy = "dashboard-user")
         => _routeManager.TryAddRouteConfig(route, source, createdBy);
 
+    public Task<RouteOperationResult> TrySaveRouteIfCurrent(RouteConfig route, string expectedRevision, string? createdBy)
+        => _routeManager.TryAddRouteConfig(route, "dashboard", createdBy, expectedRevision);
+
     public Task<RouteOperationResult> TryRemoveRoute(string routeName, string? clientIp = null, bool removeOrphanedCluster = true)
         => _routeManager.TryRemoveRoute(routeName, clientIp, removeOrphanedCluster);
 

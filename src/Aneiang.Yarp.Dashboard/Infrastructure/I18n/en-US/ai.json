@@ -5,7 +5,7 @@
   "ai.provider": "AI Provider",
   "ai.custom": "Custom",
   "ai.apiKey": "API Key",
-  "ai.apiKeyHint": "The key is used locally only and is never sent to third parties",
+  "ai.apiKeyHint": "The gateway stores this key and uses it to call your configured AI service.",
   "ai.baseUrl": "API Base URL",
   "ai.baseUrlLocked": "Base URL is locked to the official provider endpoint for security.",
   "ai.baseUrlHint": "Can be changed to a proxy / mirror address; will be validated for security.",

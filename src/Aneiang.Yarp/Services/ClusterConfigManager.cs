@@ -274,10 +274,12 @@ internal class ClusterConfigManager : ConfigManagerBase, IClusterConfigManager
                 string.Equals(c.Config.ClusterId, newClusterId, StringComparison.OrdinalIgnoreCase)))
             { AuditLog.RecordFailure("UpdateCluster", oldClusterId, $"Cluster '{newClusterId}' already exists"); return new RouteOperationResult(false, $"Cluster '{newClusterId}' already exists"); }
 
-            var newCluster = new ClusterConfig
+            var newCluster = oldDc.Config with
             {
                 ClusterId = newClusterId,
-                Destinations = destinations.ToDictionary(d => d.Key, d => new DestinationConfig { Address = d.Value }),
+                Destinations = destinations.ToDictionary(d => d.Key, d =>
+                    oldDc.Config.Destinations?.TryGetValue(d.Key,out var previous)==true
+                    ? previous with { Address = d.Value } : new DestinationConfig { Address = d.Value }),
                 LoadBalancingPolicy = loadBalancingPolicy ?? oldDc.Config.LoadBalancingPolicy,
                 HealthCheck = healthCheck != null ? DynamicYarpConfigHelpers.BuildClusterHealthCheck(healthCheck) : oldDc.Config.HealthCheck
             };

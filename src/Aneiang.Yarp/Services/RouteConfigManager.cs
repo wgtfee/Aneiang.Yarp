@@ -152,11 +152,13 @@ internal class RouteConfigManager : ConfigManagerBase, IRouteConfigManager
     /// <param name="route">The route.</param>
     /// <param name="source">The source.</param>
     /// <param name="createdBy">The created by.</param>
+    /// <param name="expectedRevision">Optional complete effective route revision.</param>
     /// <returns>A Task.</returns>
     public async Task<RouteOperationResult> TryAddRouteConfig(
     RouteConfig route,
     string source = "dashboard",
-    string? createdBy = "dashboard-user")
+    string? createdBy = "dashboard-user",
+    string? expectedRevision = null)
     {
         if (string.IsNullOrWhiteSpace(route.RouteId))
             return new RouteOperationResult(false, "Route ID cannot be empty");
@@ -167,6 +169,13 @@ internal class RouteConfigManager : ConfigManagerBase, IRouteConfigManager
         {
             var dynRoute = config.Routes.FirstOrDefault(r =>
                 string.Equals(r.Config.RouteId, route.RouteId, StringComparison.OrdinalIgnoreCase));
+
+            var currentRoute = dynRoute == null
+                ? State.StaticRoutes.FirstOrDefault(r => string.Equals(r.RouteId, route.RouteId, StringComparison.OrdinalIgnoreCase))
+                : dynRoute.Config with { Metadata = DynamicYarpConfigHelpers.MergeRouteMetadata(dynRoute.Config.Metadata, dynRoute.Metadata) };
+            if (expectedRevision != null && (currentRoute == null
+                || !string.Equals(Aneiang.Yarp.Serialization.RouteRevision.For(currentRoute), expectedRevision, StringComparison.Ordinal)))
+                return Task.FromResult(new RouteOperationResult(false, "路由已发生变化，草稿已保留。请重新加载并核对变更后再保存。") { Conflict = true });
 
             var preservedMetadata = dynRoute?.Metadata ?? new Dictionary<string, string>();
             var effectiveRoute = route with

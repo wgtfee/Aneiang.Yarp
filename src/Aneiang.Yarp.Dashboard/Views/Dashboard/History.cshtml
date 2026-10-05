@@ -78,14 +78,14 @@
 <div class="history-filter-card mb-4">
     <div class="row g-3 align-items-end">
         <div class="col-md-6 col-xl-5">
-            <label class="form-label small text-muted" data-i18n="history.search.label">搜索版本、描述或客户端 IP</label>
+            <label for="history-search" class="form-label small text-muted" data-i18n="history.search.label">搜索版本、描述或客户端 IP</label>
             <div class="input-group">
                 <span class="input-group-text"><i class="bi bi-search"></i></span>
                 <input id="history-search" class="form-control" data-i18n-placeholder="history.search.placeholder" placeholder="输入关键字..." autocomplete="off" />
             </div>
         </div>
         <div class="col-md-3 col-xl-3">
-            <label class="form-label small text-muted" data-i18n="history.type.label">变更类型</label>
+            <label for="history-type-filter" class="form-label small text-muted" data-i18n="history.type.label">变更类型</label>
             <select id="history-type-filter" class="form-select">
                 <option value="" data-i18n="history.type.all">全部类型</option>
                 <option value="manual" data-i18n="history.type.manual">手动快照</option>
@@ -97,7 +97,7 @@
             </select>
         </div>
         <div class="col-md-3 col-xl-2">
-            <label class="form-label small text-muted" data-i18n="history.sort.label">排序</label>
+            <label for="history-sort" class="form-label small text-muted" data-i18n="history.sort.label">排序</label>
             <select id="history-sort" class="form-select">
                 <option value="desc" data-i18n="history.sort.desc">最新优先</option>
                 <option value="asc" data-i18n="history.sort.asc">最早优先</option>

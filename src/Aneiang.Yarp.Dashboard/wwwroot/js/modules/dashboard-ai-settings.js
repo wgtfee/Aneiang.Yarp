@@ -59,25 +59,25 @@
         _allowCustom: false,  // controlled by server-side AllowCustomProvider config
 
         init: async function() {
-            try {
-                var statusResp = await DashboardApi.endpoints.getAIStatus();
-                this._status = statusResp?.data || statusResp;
-                this._allowCustom = !!(this._status && this._status.allowCustomProvider);
-                this._updateStatusBadge();
-                this._updateProviderDropdown();
-            } catch (e) {
-                console.warn('[AI] Status check failed:', e);
-            }
-
-            try {
-                var settingsResp = await DashboardApi.endpoints.getAISettings();
-                var s = settingsResp?.data || settingsResp;
-                this._populateForm(s);
-            } catch (e) {
-                console.warn('[AI] Settings load failed:', e);
-            }
-
-            await this.refreshAnalysis();
+            if (this._scope) return;
+            this._scope = DashboardLifecycle.scope();
+            await this.loadStatus();
+            await Promise.all([this.loadSettings(), this.refreshAnalysis()]);
+        },
+        destroy: function() { this._scope?.destroy(); this._scope = null; },
+        loadStatus: function() {
+            return this._scope.read('status', options => DashboardApi.endpoints.getAIStatus(options), status => {
+                this._status = status;
+                this._allowCustom = !!status.allowCustomProvider;
+                this._updateStatusBadge(); this._updateProviderDropdown();
+            }, document.getElementById('ai-status-badge'), () => this.loadStatus());
+        },
+        loadSettings: function() {
+            if (this._saving) return Promise.resolve(false);
+            return this._scope.read('settings', options => DashboardApi.endpoints.getAISettings(options), settings => {
+                this._populateForm(settings); this._settingsLoaded = true;
+                DashboardLifecycle.applyCapabilities();
+            }, document.getElementById('ai-settings-form'), () => this.loadSettings());
         },
 
         _updateStatusBadge: function() {
@@ -140,8 +140,8 @@
             document.getElementById('ai-chat-model').value = s.chatModel || '';
             document.getElementById('ai-analysis-model').value = s.analysisModel || '';
             document.getElementById('ai-max-tokens').value = s.maxTokens || 4096;
-            document.getElementById('ai-temperature').value = s.temperature || 0.3;
-            document.getElementById('ai-temp-display').textContent = s.temperature || 0.3;
+            document.getElementById('ai-temperature').value = s.temperature ?? 0.3;
+            document.getElementById('ai-temp-display').textContent = s.temperature ?? 0.3;
             document.getElementById('ai-max-history').value = s.maxConversationHistory || 20;
             document.getElementById('ai-bg-analysis').checked = !!s.enableBackgroundAnalysis;
             document.getElementById('ai-enhance-notif').checked = !!s.enhanceNotifications;
@@ -184,7 +184,7 @@
                 chatModel: document.getElementById('ai-chat-model').value,
                 analysisModel: document.getElementById('ai-analysis-model').value,
                 maxTokens: parseInt(document.getElementById('ai-max-tokens').value) || 4096,
-                temperature: parseFloat(document.getElementById('ai-temperature').value) || 0.3,
+                temperature: parseFloat(document.getElementById('ai-temperature').value),
                 maxConversationHistory: parseInt(document.getElementById('ai-max-history').value) || 20,
                 enableBackgroundAnalysis: document.getElementById('ai-bg-analysis').checked,
                 enhanceNotifications: document.getElementById('ai-enhance-notif').checked
@@ -215,6 +215,7 @@
         toggleKeyVisibility: function() {
             var input = document.getElementById('ai-api-key');
             var icon = document.getElementById('ai-key-toggle-icon');
+            icon.closest('button').setAttribute('aria-pressed', input.type === 'password' ? 'true' : 'false');
             if (input.type === 'password') {
                 input.type = 'text';
                 icon.className = 'bi bi-eye-slash';
@@ -244,6 +245,8 @@
         },
 
         save: async function() {
+            if (this._saving || !this._settingsLoaded || window.__dashboard?.canEdit === false) return;
+            if (!document.getElementById('ai-settings-form').reportValidity()) return;
             var data = this._collectForm();
 
             // Client-side URL format validation
@@ -262,38 +265,31 @@
             var isNonOfficial = currentUrl && officialUrl &&
                 currentUrl !== officialUrl.replace(/\/$/, '') && !isKnownDomain;
 
-            if (isNonOfficial) {
-                var confirmed = confirm(
-                    (__('ai.baseUrlConfirmTitle') || '使用自定义 API 地址') + '\n\n' +
-                    (__('ai.baseUrlConfirmMsg') || '您填写的 Base URL 不是该服务商的官方地址，将通过安全验证。确认继续使用？') + '\n\n' +
-                    currentUrl
-                );
-                if (!confirmed) return;
+            if(isNonOfficial){
+                DashboardModals.showConfirm((__('ai.baseUrlConfirmTitle')||'使用自定义 API 地址')+'\n\n'+(__('ai.baseUrlConfirmMsg')||'确认使用此 API 地址？')+'\n\n'+currentUrl,()=>this.persistSettings(data));
+                return;
             }
+            try { await this.persistSettings(data); } catch (error) { DashboardModals.showError(error.message); }
+        },
 
+        persistSettings: async function(data) {
+            if(this._saving)return false;this._saving=true;
+            const controls=[...document.querySelectorAll('.main-content input,.main-content select,.main-content button')].map(element=>({element,disabled:element.disabled}));controls.forEach(item=>item.element.disabled=true);
             try {
                 await DashboardApi.endpoints.saveAISettings(data);
                 DashboardModals.showSuccess(__('ai.saveSuccess'));
 
-                // Refresh status
-                var statusResp = await DashboardApi.endpoints.getAIStatus();
-                this._status = statusResp?.data || statusResp;
-                this._updateStatusBadge();
-
-                // Re-sync BaseUrl state (server may have sanitised it)
-                var settingsResp = await DashboardApi.endpoints.getAISettings();
-                var s = settingsResp?.data || settingsResp;
-                var baseUrlInput = document.getElementById('ai-base-url');
-                if (baseUrlInput && s.baseUrl) {
-                    baseUrlInput.value = s.baseUrl;
-                    this._updateBaseUrlState(document.getElementById('ai-provider').value);
-                }
-            } catch (e) {
-                DashboardModals.showError(__('ai.saveFailed') + (e.message || e));
+                await this.loadStatus();
+            } finally {
+                this._saving=false;
+                controls.forEach(item=>item.element.disabled=item.disabled);
+                DashboardLifecycle.applyCapabilities();
             }
         },
 
         testConnection: async function() {
+            if (this._testing || window.__dashboard?.canEdit === false) return;
+            this._testing = true;
             DashboardModals.showInfo(__('ai.testing'));
 
             try {
@@ -308,16 +304,14 @@
                 }
             } catch (e) {
                 DashboardModals.showError(__('ai.testFailed') + ': ' + (e.message || e));
-            }
+            } finally { this._testing = false; }
         },
 
         refreshAnalysis: async function() {
             var container = document.getElementById('ai-analysis-list');
             if (!container) return;
 
-            try {
-                var resp = await DashboardApi.endpoints.getAIAnalysis(10);
-                var items = resp?.data || resp || [];
+            return this._scope.read('analysis', options => DashboardApi.endpoints.getAIAnalysis(10, '', options), items => {
 
                 if (!Array.isArray(items) || items.length === 0) {
                     container.innerHTML = '<p class="text-muted small mb-0">' + __('ai.noAnalysis') + '</p>';
@@ -343,9 +337,7 @@
                         '</div>';
                 }
                 container.innerHTML = html;
-            } catch (e) {
-                console.warn('[AI] Analysis load failed:', e);
-            }
+            }, container, () => this.refreshAnalysis());
         },
 
         _escapeHtml: function(text) {
@@ -355,4 +347,5 @@
             return div.innerHTML;
         }
     };
+    DashboardApp.registerModule('ai-settings', window.AISettings);
 })();

@@ -1,0 +1,10 @@
+@using Aneiang.Yarp.Dashboard.Modules.ProxyLog.Models
+        @if (ViewBag.CurrentPage as string != "login")
+        {
+            <div class="dashboard-footer">
+                <span>@($"Aneiang.Yarp v{typeof(LogEntry).Assembly.GetName().Version} · © 2024-2026")</span>
+                <span>
+                    @((ViewBag.Locale as string) == "en-US" ? "Service status: see Overview" : "服务状态请查看总览")
+                </span>
+            </div>
+        }

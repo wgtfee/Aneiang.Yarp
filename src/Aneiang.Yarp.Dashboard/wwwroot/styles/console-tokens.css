@@ -1,0 +1,21 @@
+/* Shared console contract: retain the existing palette and Razor/Bootstrap components. */
+.console-ui {
+    --console-surface: #fff;
+    --console-background: #f4f7fb;
+    --console-text: #172033;
+    --console-muted: #65748b;
+    --console-border: #dce5ef;
+    --console-danger: #b42318;
+    --console-accent: #1769d2;
+    --console-focus: #1769d2;
+    --console-control-sm: 30px;
+    --console-control-md: 38px;
+    --console-control-lg: 42px;
+    --console-radius-control: 7px;
+    --console-space-1: 4px;
+    --console-space-2: 8px;
+    --console-space-3: 12px;
+    --console-space-4: 16px;
+    --console-space-6: 24px;
+    --console-font-control: 14px;
+}

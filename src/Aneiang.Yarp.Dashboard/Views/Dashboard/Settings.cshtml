@@ -17,7 +17,7 @@
                 <div class="settings-card settings-card--blue">
                     <h6 class="mb-2"><i class="bi bi-download me-1" style="color:#3b82f6;"></i> <span data-i18n="config.export">导出配置</span></h6>
                     <p class="text-muted small mb-3" data-i18n="config.exportDesc">将当前网关配置导出为 JSON 文件</p>
-                    <button class="btn btn-sm btn-outline-primary" onclick="DashboardConfig.exportConfig()">
+                    <button data-gateway-edit class="btn btn-sm btn-outline-primary" onclick="DashboardConfig.exportConfig()">
                         <i class="bi bi-download"></i> <span data-i18n="config.exportBtn">导出</span>
                     </button>
                 </div>
@@ -26,7 +26,7 @@
                 <div class="settings-card settings-card--green">
                     <h6 class="mb-2"><i class="bi bi-upload me-1" style="color:#22c55e;"></i> <span data-i18n="config.import">导入配置</span></h6>
                     <p class="text-muted small mb-3" data-i18n="config.importDesc">从 JSON 文件导入网关配置</p>
-                    <button class="btn btn-sm btn-outline-primary" onclick="DashboardConfig.showImportModal()">
+                    <button data-gateway-edit class="btn btn-sm btn-outline-primary" onclick="DashboardConfig.showImportModal()">
                         <i class="bi bi-upload"></i> <span data-i18n="config.importBtn">导入</span>
                     </button>
                 </div>
@@ -46,7 +46,7 @@
                 <div class="settings-card settings-card--amber">
                     <h6 class="mb-2"><i class="bi bi-download me-1" style="color:#f59e0b;"></i> <span data-i18n="config.downloadDb">下载数据库</span></h6>
                     <p class="text-muted small mb-3" data-i18n="config.downloadDbDesc">将 SQLite 数据库文件下载到本地，方便使用数据库工具查看</p>
-                    <button class="btn btn-sm btn-outline-primary" onclick="DashboardConfig.downloadDatabase()">
+                    <button data-gateway-edit class="btn btn-sm btn-outline-primary" onclick="DashboardConfig.downloadDatabase()">
                         <i class="bi bi-download"></i> <span data-i18n="config.downloadDbBtn">下载</span>
                     </button>
                 </div>
@@ -65,6 +65,15 @@
     </div>
 </div>
 
+@if (!string.IsNullOrWhiteSpace(ViewBag.ExternalLoginUrl as string))
+{
+    <div class="card-panel mb-4"><div class="card-body">
+        <p data-i18n="config.centralSecurity">账号、密码策略与 MFA 由中央 IAM 管理。</p>
+        <a class="btn btn-sm btn-outline-primary" href="@ViewBag.ExternalLoginUrl" data-i18n="config.openCentralSecurity">打开安全中心</a>
+    </div></div>
+}
+else
+{
 <!-- Security & 2FA section -->
 <div class="card-panel mb-4">
     <div class="card-header">
@@ -80,10 +89,10 @@
                         <div class="d-flex align-items-center gap-2 mb-3">
                             <span class="badge bg-secondary" id="twofactor-badge" data-i18n="config.twofactorDisabled">未启用</span>
                         </div>
-                        <button class="btn btn-sm btn-primary" onclick="TwoFactorSetup.show()">
+                        <button data-gateway-edit class="btn btn-sm btn-primary" onclick="TwoFactorSetup.show()">
                             <i class="bi bi-shield-lock me-1"></i><span data-i18n="config.twofactorSetup">配置 2FA</span>
                         </button>
-                        <button class="btn btn-sm btn-outline-danger d-none" id="twofactor-disable-btn" onclick="TwoFactorSetup.disable()">
+                        <button data-gateway-edit class="btn btn-sm btn-outline-danger d-none" id="twofactor-disable-btn" onclick="TwoFactorSetup.disable()">
                             <i class="bi bi-shield-x me-1"></i><span data-i18n="config.twofactorDisable">关闭 2FA</span>
                         </button>
                     </div>
@@ -104,6 +113,8 @@
     </div>
 </div>
 
+ }
+
 <!-- 2FA Setup Modal -->
 <div class="modal fade" id="twofactor-setup-modal" tabindex="-1" data-bs-backdrop="static">
     <div class="modal-dialog modal-dialog-centered">
@@ -115,7 +126,7 @@
             <div class="modal-body" id="twofactor-setup-body">
                 <!-- Step 1: QR Code -->
                 <div id="twofactor-step-qr">
-                    <p class="text-muted small mb-3" data-i18n="config.twofactorQrDesc">使用验证器应用扫描下方二维码，或手动输入密钥</p>
+                    <p class="text-muted small mb-3" data-i18n="config.twofactorManualDesc">在验证器中手动输入以下密钥，然后验证验证码。</p>
                     <div class="text-center mb-3">
                         <div id="twofactor-qr-placeholder" class="border rounded-3 d-inline-flex align-items-center justify-content-center" style="width:200px;height:200px;background:#f8fafc;">
                             <i class="bi bi-qr-code" style="font-size:48px;color:#94a3b8;"></i>
@@ -123,7 +134,7 @@
                         <div id="twofactor-qr-img" class="d-none"></div>
                     </div>
                     <div class="mb-3">
-                        <label class="form-label small text-muted" data-i18n="config.twofactorSecret">密钥</label>
+                        <label for="twofactor-secret-display" class="form-label small text-muted" data-i18n="config.twofactorSecret">密钥</label>
                         <div class="input-group">
                             <input type="text" class="form-control form-control-sm font-monospace" id="twofactor-secret-display" readonly />
                             <button class="btn btn-sm btn-outline-secondary" onclick="TwoFactorSetup.copySecret()"><i class="bi bi-clipboard"></i></button>
@@ -134,14 +145,14 @@
                 <div id="twofactor-step-verify" class="d-none">
                     <p class="text-muted small mb-3" data-i18n="config.twofactorVerifyDesc">请输入验证器应用显示的 6 位验证码以确认绑定</p>
                     <div class="mb-3">
-                        <label class="form-label"><span data-i18n="login.twofactor">两步验证码</span></label>
+                        <label for="twofactor-verify-code" class="form-label"><span data-i18n="login.twofactor">两步验证码</span></label>
                         <input type="text" class="form-control form-control-lg text-center font-monospace" id="twofactor-verify-code" maxlength="6" pattern="[0-9]{6}" inputmode="numeric" placeholder="000000" />
                     </div>
                 </div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal" data-i18n="modal.cancelBtn">取消</button>
-                <button type="button" class="btn btn-primary btn-sm" id="twofactor-next-btn" onclick="TwoFactorSetup.next()">
+                <button data-gateway-edit type="button" class="btn btn-primary btn-sm" id="twofactor-next-btn" onclick="TwoFactorSetup.next()">
                     <span data-i18n="config.twofactorNext">下一步</span>
                 </button>
             </div>
@@ -191,13 +202,8 @@
                     this._secret = resp.secret;
                     document.getElementById('twofactor-secret-display').value = this._secret;
 
-                    // Show QR code (using Google Charts API as fallback)
-                    var qrUrl = resp.qrUrl || '';
-                    var qrImg = '<img src="https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=' + encodeURIComponent(qrUrl) + '" width="200" height="200" class="rounded-3" alt="QR Code" />';
                     document.getElementById('twofactor-qr-placeholder').classList.add('d-none');
-                    var qrContainer = document.getElementById('twofactor-qr-img');
-                    qrContainer.innerHTML = qrImg;
-                    qrContainer.classList.remove('d-none');
+                    document.getElementById('twofactor-qr-img').replaceChildren();
                 }
             } catch (e) {
                 console.error('[2FA] Setup failed:', e);
@@ -225,7 +231,7 @@
 
                 try {
                     var resp = await DashboardApi.post('/api/2fa/verify', { code: code, secret: this._secret });
-                    if (resp && resp.code === 200) {
+                    if (resp) {
                         bootstrap.Modal.getInstance(document.getElementById('twofactor-setup-modal')).hide();
                         DashboardModals.showSuccess(__('config.twofactorEnabled') || '2FA 已启用');
                         this.refreshStatus();
@@ -247,13 +253,14 @@
                         DashboardModals.showSuccess(__('config.twofactorDisabled') || '2FA 已关闭');
                         TwoFactorSetup.refreshStatus();
                     } catch (e) {
-                        DashboardModals.showError(__('config.twofactorDisableFailed') || '关闭失败');
+                        throw e;
                     }
                 }, null, { danger: true }
             );
         },
 
         refreshStatus: async function() {
+            if (!document.getElementById('twofactor-badge')) return;
             try {
                 var resp = await DashboardApi.get('/api/2fa/status');
                 if (resp && resp.enabled !== undefined) {
@@ -274,14 +281,14 @@
                     }
                 }
             } catch (e) {
-                // Status check failed — likely not configured
+                document.getElementById('twofactor-badge').textContent = __('api.refreshFailed');
             }
         },
 
-        copySecret: function() {
+        copySecret: async function() {
             var input = document.getElementById('twofactor-secret-display');
-            input.select();
-            document.execCommand('copy');
+            try { await navigator.clipboard.writeText(input.value); }
+            catch (error) { input.select(); if (!document.execCommand('copy')) { DashboardModals.showError(__('api.requestFailed')); return; } }
             DashboardModals.showSuccess(__('config.copied') || '已复制');
         }
     };

@@ -11,6 +11,12 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Hosting;
 
+if(args.Length==2&&args[0]=="--gateway-ops")
+{
+    Console.OutputEncoding=System.Text.Encoding.UTF8;
+    Environment.ExitCode=await GatewayBackupCommand.RunAsync(args[1],new ConfigurationBuilder().AddEnvironmentVariables().Build(),Console.Out);
+    return;
+}
 var builder = WebApplication.CreateBuilder(args);
 
 // Platform-owned routes must exist in every cutover mode. Compatibility overlays below
@@ -37,8 +43,7 @@ else
 builder.WebHost.UseStaticWebAssets();
 builder.Logging.ClearProviders();
 builder.Logging.AddConsole();
-if (builder.Environment.IsDevelopment())
-    builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+GatewayKeyRing.Configure(builder);
 
 var iam = builder.Configuration.GetSection("Iam");
 var authority = iam["Authority"] ?? "http://localhost:5100";
@@ -56,6 +61,7 @@ builder.Services.AddAneiangYarp(enableRegistration: false);
 builder.Services.AddAneiangStorage();
 builder.Services.AddAneiangYarpDashboard(options =>
 {
+    options.ExternalLoginUrl = "/platform/security";
     // The security-center login is the bootstrap surface. Dashboard requests can be
     // authorized either by the explicitly allow-listed GatewayDashboard cookie or by
     // the current platform bearer session after IAM confirms Gateway view/edit access.
@@ -64,26 +70,24 @@ builder.Services.AddAneiangYarpDashboard(options =>
         if (context.Request.Path.StartsWithSegments("/platform/security"))
             return true;
 
-        if (context.User.Identity?.IsAuthenticated == true
-            && await GatewayIamPermissionAuthorizer.AuthorizeAsync(
-                context,
-                authority,
-                context.RequestAborted))
-        {
-            return true;
-        }
+        // A supplied bearer selects that identity; a denied bearer must not fall back to a more privileged cookie.
+        if (context.Request.Headers.Authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            || context.Request.Query.ContainsKey("access_token"))
+            return await GatewayIamPermissionAuthorizer.AuthorizeAsync(context, authority, context.RequestAborted);
 
         var session = await context.AuthenticateAsync(PlatformSecurityController.DashboardCookieScheme);
-        if (!session.Succeeded || session.Principal is null)
+        if (!session.Succeeded || session.Principal is null || session.Properties is null)
             return false;
 
         context.User = session.Principal;
-        return true;
+        return await GatewayDashboardSession.AuthorizeAsync(context, session.Properties);
     };
 });
 builder.Services.AddAneiangYarpDeployment();
 builder.Services.AddControllersWithViews();
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient(GatewayDashboardSession.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false });
 var frontendOrigins = builder.Configuration.GetSection("Gateway:Cors:AllowedOrigins").Get<string[]>()
     ?? new[]
     {
@@ -135,6 +139,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         options.SlidingExpiration = false;
         options.LoginPath = "/platform/security";
         options.AccessDeniedPath = "/platform/security";
+        options.Events.OnValidatePrincipal = GatewayDashboardSession.ValidateAsync;
     });
 builder.Services.AddAuthorization(options =>
     options.AddPolicy("gateway", policy => policy.RequireAuthenticatedUser()));

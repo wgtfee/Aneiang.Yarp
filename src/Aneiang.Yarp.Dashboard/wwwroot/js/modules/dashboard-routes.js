@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Dashboard Routes Module - Route management and configuration
  */
 (function() {
@@ -7,393 +7,270 @@
     const RoutesModule = {
         name: 'routes',
         initialized: false,
+        _loadSequence: 0,
+        _renderSequence: 0,
+        _searchTimer: null,
+        _hasLoaded: false,
 
         init: async function() {
             if (this.initialized) return;
-
+            this._events = new AbortController();
             this.setupEvents();
-
             this.initialized = true;
         },
 
+        cleanup: function() {
+            this._loadSequence++;
+            this._renderSequence++;
+            this._loadController?.abort();
+            this._loadController = null;
+            this._events?.abort();
+            this._filterEvents?.abort();
+            clearTimeout(this._searchTimer);
+            this._hasLoaded = false;
+            this._composing = false;
+            this.initialized = false;
+            document.getElementById('route-filter-container')?.replaceChildren();
+            document.getElementById('route-table-view')?.setAttribute('aria-busy', 'false');
+            window.DashboardLoading?.tableProgress(document.getElementById('route-table-view'), false);
+        },
+
         loadRoutes: async function(forceReload) {
-            const self = this;
-            try {
-                const container = window.DashboardDOM.safe('#route-tbody');
-                if (!container) return;
-
-                const cached = window.DashboardState.get('data.routes');
-
-                // Use cached data if already loaded and not forcing reload
-                if (!forceReload && Array.isArray(cached) && cached.length > 0) {
-                    window.DashboardState.set('data.routes', cached);
-                    // Ensure clusters are also loaded for Add Route modal
-                    if (!window.DashboardState.get('data.clusters')?.length) {
-                        await this.ensureClustersLoaded();
-                    }
-                    this.renderRoutes();
-                    return;
-                }
-
-                window.DashboardDOM.showLoading(container, __('index.route.loading'));
-                if (window.DashboardLoading) window.DashboardLoading.tableProgress(window.DashboardDOM.safe('#route-table-view'), true);
-
-                // Load both routes and clusters in parallel (clusters needed for Add Route modal)
-                const [routes, clusters] = await Promise.all([
-                    window.DashboardApi.endpoints.getRoutes(),
-                    window.DashboardApi.endpoints.getClusters()
-                ]);
-
-                window.DashboardState.set('data.routes', routes || []);
-                window.DashboardState.set('data.clusters', clusters || []);
-
+            const container = window.DashboardDOM.safe('#route-tbody');
+            if (!container) return;
+            if (!forceReload && this._hasLoaded && !this._loadController) {
                 this.renderRoutes();
-
+                return;
+            }
+            const sequence = ++this._loadSequence;
+            this._renderSequence++;
+            this._loadController?.abort();
+            const controller = new AbortController();
+            this._loadController = controller;
+            const table = document.getElementById('route-table-view');
+            this.renderFilterToolbar();
+            table?.setAttribute('aria-busy', 'true');
+            window.DashboardDOM.showLoading(container, __('index.route.loading'));
+            window.DashboardLoading?.tableProgress(table, true);
+            try {
+                const [routes, clusters] = await Promise.all([
+                    window.DashboardApi.endpoints.getRoutes({ signal: controller.signal }),
+                    window.DashboardApi.endpoints.getClusters({ signal: controller.signal })
+                ]);
+                if (sequence !== this._loadSequence || controller.signal.aborted) return;
+                if (!Array.isArray(routes) || !Array.isArray(clusters)) throw new Error(__('index.route.invalidResponse'));
+                window.DashboardState.set('data.routes', routes);
+                window.DashboardState.set('data.clusters', clusters);
+                this._hasLoaded = true;
+                this.renderRoutes();
+                // Filtering and expanding rows must not imply that server data was refreshed.
+                this.updateRefreshTime();
             } catch (error) {
-                console.error('[Routes] Load failed:', error);
-                const container = window.DashboardDOM.safe('#route-tbody');
-                if (container) {
-                    if (window.DashboardLoading) {
-                        window.DashboardLoading.retryableError(container, __('index.route.loadFailed') + '：' + (error.message || error), function() { return self.loadRoutes(true); });
-                    } else {
-                        window.DashboardDOM.showError(container, __('index.route.loadFailed'));
-                    }
+                if (sequence !== this._loadSequence || controller.signal.aborted) return;
+                this._hasLoaded = false;
+                controller.abort(); // Stop the sibling request if either lookup failed.
+                if (window.DashboardLoading) {
+                    window.DashboardLoading.retryableError(container, __('index.route.loadFailed') + ': ' + error.message, () => this.loadRoutes(true));
+                } else {
+                    window.DashboardDOM.showError(container, __('index.route.loadFailed'));
                 }
             } finally {
-                if (window.DashboardLoading) window.DashboardLoading.tableProgress(window.DashboardDOM.safe('#route-table-view'), false);
+                if (sequence === this._loadSequence) {
+                    this._loadController = null;
+                    table?.setAttribute('aria-busy', 'false');
+                    window.DashboardLoading?.tableProgress(table, false);
+                }
             }
         },
 
         ensureClustersLoaded: async function() {
+            const sequence = this._loadSequence;
             try {
                 const clusters = await window.DashboardApi.endpoints.getClusters();
-                window.DashboardState.set('data.clusters', clusters || []);
+                if (sequence === this._loadSequence && Array.isArray(clusters)) window.DashboardState.set('data.clusters', clusters);
             } catch (e) {
                 console.warn('[Routes] Failed to load clusters:', e);
             }
         },
 
-        renderRoutes: function() {
-            const state = window.DashboardState;
-            const routes = state.getFilteredRoutes();
-                    
-            // Render filter toolbar (only once, then update counts)
-            this.renderFilterToolbar();
-
-            // Render table view
-            const tbody = window.DashboardDOM.safe('#route-tbody');
-            if (tbody) {
-                window.DashboardDOM.clear(tbody);
-                        
-                if (routes.length === 0) {
-                    const emptyRow = document.createElement('tr');
-                    emptyRow.innerHTML = `
-                        <td colspan="7" class="text-center py-5">
-                            <div class="empty-state">
-                                <i class="bi bi-signpost-split" style="font-size: 2.5rem; opacity: 0.4; color: #64748b;"></i>
-                                <div class="mt-3 text-muted" style="font-size: 14px;">${__('index.route.empty')}</div>
-                                <div class="mt-2 text-muted small">${__('index.route.emptyHelp')}</div>
-                            </div>
-                        </td>
-                    `; 
-                    tbody.appendChild(emptyRow);
-                } else {
-                    this.renderRouteRows(routes, tbody);
-                }
-            }
-        
-            // Update refresh time
-            this.updateRefreshTime();
+        _hasFilters: function() {
+            const f = window.DashboardState.get('filters.routes');
+            return !!(f.search || f.clusterId || f.method !== 'all' || f.source !== 'all');
         },
-        
+
+        clearFilters: function() {
+            clearTimeout(this._searchTimer);
+            const input = document.getElementById('route-search-input');
+            if (input) input.value = '';
+            window.DashboardState.set('filters.routes', { search: '', clusterId: '', method: 'all', source: 'all' });
+            this.renderRoutes();
+            input?.focus();
+        },
+
+        renderRoutes: function() {
+            this._renderSequence++;
+            const routes = window.DashboardState.getFilteredRoutes();
+            this.renderFilterToolbar();
+            const tbody = window.DashboardDOM.safe('#route-tbody');
+            if (!tbody) return;
+            window.DashboardDOM.clear(tbody);
+            if (routes.length) {
+                this.renderRouteRows(routes, tbody);
+                return;
+            }
+            const filtered = this._hasFilters();
+            const row = document.createElement('tr');
+            const cell = row.insertCell();
+            cell.colSpan = 7;
+            cell.className = 'text-center py-5';
+            const title = document.createElement('p');
+            title.className = 'mb-2';
+            title.textContent = __(filtered ? 'index.route.noMatch' : 'index.route.empty');
+            const help = document.createElement('p');
+            help.className = 'text-muted small';
+            help.textContent = __(filtered ? 'index.route.noMatchHelp' : 'index.route.emptyHelp');
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn btn-outline-primary';
+            button.textContent = __(filtered ? 'index.search.clear' : 'index.route.addAction');
+            button.addEventListener('click', () => filtered ? this.clearFilters() : this.showAddModal());
+            cell.append(title, help, button);
+            tbody.appendChild(row);
+        },
+
         renderFilterToolbar: function() {
             const container = window.DashboardDOM.safe('#route-filter-container');
             if (!container) return;
-        
-            // Check if toolbar already exists - only update counts, don't recreate
-            const existingToolbar = document.getElementById('route-search-input');
-            if (existingToolbar) {
-                this._updateFilterCounts();
-                return;
+            if (!document.getElementById('route-search-input')) {
+                const text = key => window.DashboardUtils.escapeHtml(__(key));
+                container.innerHTML = `
+                    <div class="route-filter-toolbar border-bottom p-3">
+                        <div class="route-filter-search">
+                            <label for="route-search-input" class="form-label">${text('index.route.searchLabel')}</label>
+                            <input type="search" class="form-control" id="route-search-input" placeholder="${text('index.route.search')}" autocomplete="off">
+                        </div>
+                        <div>
+                            <label for="route-cluster-select" class="form-label">${text('index.route.clusterCol')}</label>
+                            <select class="form-select" id="route-cluster-select"></select>
+                        </div>
+                        <div>
+                            <label for="route-method-select" class="form-label">${text('index.route.methodCol')}</label>
+                            <select class="form-select" id="route-method-select"></select>
+                        </div>
+                        <div>
+                            <label for="route-source-select" class="form-label">${text('index.route.sourceLabel')}</label>
+                            <select class="form-select" id="route-source-select"></select>
+                        </div>
+                        <div class="route-filter-actions">
+                            <button type="button" class="btn btn-outline-secondary" id="route-refresh-btn"><i aria-hidden="true" class="bi bi-arrow-clockwise"></i> ${text('index.btn.refresh')}</button>
+                            <button type="button" class="btn btn-outline-secondary" id="route-clear-btn" hidden>${text('index.search.clear')}</button>
+                            <button type="button" class="btn btn-primary" id="route-add-btn"><i aria-hidden="true" class="bi bi-plus-lg"></i> ${text('index.route.addAction')}</button>
+                        </div>
+                        <span class="route-filter-result text-muted small" id="route-search-result" role="status" aria-live="polite" aria-atomic="true"></span>
+                    </div>`;
+                this._bindFilterEvents();
             }
-                    
-            // First time - create toolbar
-            const state = window.DashboardState;
-            const allRoutes = state.get('data.routes') || [];
-            const methodCounts = this._getMethodCounts(allRoutes);
-            const sourceCounts = this._getSourceCounts(allRoutes);
-            const clusterCounts = this._getClusterCounts(allRoutes);
-            const clusterList = this._getClusterList();
-
-            var clusterOptionsHtml = '<option value="">' + (__('index.route.cluster.all') || 'All Clusters') + ' (' + clusterCounts.all + ')</option>';
-            clusterList.forEach(function(cid) {
-                var cnt = clusterCounts[cid] || 0;
-                clusterOptionsHtml += '<option value="' + cid + '">' + window.DashboardUtils.escapeHtml(cid) + ' (' + cnt + ')</option>';
-            });
-            // Include routes without cluster
-            var noneCount = clusterCounts['(none)'] || 0;
-            if (noneCount > 0) {
-                clusterOptionsHtml += '<option value="(none)">' + (__('index.route.cluster.none') || 'No Cluster') + ' (' + noneCount + ')</option>';
-            }
-        
-            container.innerHTML = `
-                <div class="card-body py-2 border-bottom">
-                    <div class="row g-2 align-items-center">
-                        <div class="col">
-                            <div class="input-group input-group-sm">
-                                <span class="input-group-text bg-light border-end-0">
-                                    <i class="bi bi-search text-muted"></i>
-                                </span>
-                                <input type="text" class="form-control border-start-0" id="route-search-input" 
-                                       placeholder="${__('index.route.search')}" 
-                                       autocomplete="off">
-                            </div>
-                        </div>
-                        <div class="col-auto">
-                            <select class="form-select form-select-sm" id="route-cluster-select" style="width:150px;">
-                                ${clusterOptionsHtml}
-                            </select>
-                        </div>
-                        <div class="col-auto">
-                            <select class="form-select form-select-sm" id="route-method-select" style="width:100px;">
-                                <option value="all">${__('index.route.method.all')} (${methodCounts.all})</option>
-                                <option value="GET">GET (${methodCounts.GET})</option>
-                                <option value="POST">POST (${methodCounts.POST})</option>
-                                <option value="PUT">PUT (${methodCounts.PUT})</option>
-                                <option value="DELETE">DELETE (${methodCounts.DELETE})</option>
-                            </select>
-                        </div>
-                        <div class="col-auto">
-                            <select class="form-select form-select-sm" id="route-source-select" style="width:110px;">
-                                <option value="all">${__('index.source.all')} (${sourceCounts.all})</option>
-                                <option value="config">${__('index.source.config')} (${sourceCounts.config})</option>
-                                <option value="dynamic">${__('index.source.dynamic')} (${sourceCounts.dynamic})</option>
-                                <option value="dashboard">${__('index.source.dashboard')} (${sourceCounts.dashboard})</option>
-                                <option value="auto-register">${__('index.source.autoRegister')} (${sourceCounts['auto-register']})</option>
-                            </select>
-                        </div>
-                        <div class="col-auto">
-                            <span class="text-muted small" id="route-search-result"></span>
-                        </div>
-                        <div class="col-auto">
-                            <div class="btn-group">
-                                <button class="btn btn-sm btn-outline-secondary" id="route-refresh-btn" title="${__('index.btn.refresh')}">
-                                    <i class="bi bi-arrow-clockwise"></i>
-                                </button>
-                                <button class="btn btn-sm btn-outline-danger" id="route-clear-btn" title="${__('index.search.clear')}" style="display:none;">
-                                    <i class="bi bi-x-circle"></i>
-                                </button>
-                                <button class="btn btn-sm btn-outline-secondary" id="route-add-btn" title="${__('modal.addRoute') || 'Add Route'}">
-                                    <i class="bi bi-plus-circle"></i>
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            `;
-        
-            // Bind event handlers (only once)
-            this._bindFilterEvents();
+            this._updateFilterCounts();
         },
-                
+
         _updateFilterCounts: function() {
             const state = window.DashboardState;
-            const allRoutes = state.get('data.routes') || []; 
-            const filteredRoutes = state.getFilteredRoutes();
-            const searchValue = state.get('filters.routes.search') || ''; 
-            const methodValue = state.get('filters.routes.method') || 'all';
-            const clusterValue = state.get('filters.routes.clusterId') || '';
-            
-            // Update display count in header
-            const displayCountEl = document.getElementById('route-display-count');
-            const totalCountEl = document.getElementById('route-total-count');
-            if (displayCountEl) displayCountEl.textContent = filteredRoutes.length;
-            if (totalCountEl) totalCountEl.textContent = allRoutes.length;
-                    
-            // Update result count
-            const resultEl = document.getElementById('route-search-result');
-            if (resultEl) {
-                if (searchValue || methodValue !== 'all' || clusterValue) {
-                    resultEl.textContent = `${filteredRoutes.length}/${allRoutes.length}`;
-                    resultEl.style.display = '';
-                } else {
-                    resultEl.textContent = '';
-                }
-            }
-                    
-            // Update clear button visibility
-            const clearBtn = document.getElementById('route-clear-btn');
-            if (clearBtn) {
-                clearBtn.style.display = (searchValue || clusterValue) ? '' : 'none';
-            }
-                    
-            // Update method select value (don't recreate)
-            const methodSelect = document.getElementById('route-method-select');
-            if (methodSelect && methodSelect.value !== methodValue) {
-                methodSelect.value = methodValue;
-            }
+            const routes = state.get('data.routes') || [];
+            const filters = state.get('filters.routes');
+            const filtered = state.getFilteredRoutes();
+            const display = document.getElementById('route-display-count');
+            const total = document.getElementById('route-total-count');
+            if (display) display.textContent = filtered.length;
+            if (total) total.textContent = routes.length;
+            document.getElementById('route-search-result').textContent = filtered.length + ' / ' + routes.length;
+            const input = document.getElementById('route-search-input');
+            if (document.activeElement !== input && !this._composing) input.value = filters.search || '';
+            document.getElementById('route-clear-btn').hidden = !(this._hasFilters() || input.value);
 
-            // Update cluster select value
-            const clusterSelect = document.getElementById('route-cluster-select');
-            if (clusterSelect && clusterSelect.value !== clusterValue) {
-                clusterSelect.value = clusterValue;
-            }
-        },
-                        
-        _getMethodCounts: function(routes) {
-            const counts = { all: routes.length, GET: 0, POST: 0, PUT: 0, DELETE: 0 }; 
-            routes.forEach(route => {
-                if (route.methods && Array.isArray(route.methods)) {
-                    route.methods.forEach(method => {
-                        if (counts[method] !== undefined) {
-                            counts[method]++; 
-                        }
-                    });
+            // Only replace changed options: preserve focus and native select interaction.
+            const update = (id, entries, value) => {
+                const select = document.getElementById(id);
+                if (!entries.some(entry => entry[0] === value)) entries.push([value, value + ' (0)']);
+                const signature = JSON.stringify(entries);
+                if (select.dataset.options !== signature) {
+                    select.replaceChildren(...entries.map(([key, label]) => new Option(label, key)));
+                    select.dataset.options = signature;
                 }
+                select.value = value;
+            };
+            const clusterCounts = this._getClusterCounts(routes);
+            const clusters = [['', __('index.route.cluster.all') + ' (' + routes.length + ')']];
+            this._getClusterList().forEach(id => clusters.push([id, id + ' (' + (clusterCounts[id] || 0) + ')']));
+            if (clusterCounts['(none)'] || filters.clusterId === '(none)') clusters.push(['(none)', __('index.route.cluster.none') + ' (' + (clusterCounts['(none)'] || 0) + ')']);
+            update('route-cluster-select', clusters, filters.clusterId || '');
+            const methods = this._getMethodCounts(routes);
+            update('route-method-select', Object.entries(methods).map(([key, count]) => [key, (key === 'all' ? __('index.route.method.all') : key) + ' (' + count + ')']), filters.method || 'all');
+            const sources = this._getSourceCounts(routes);
+            update('route-source-select', Object.entries(sources).map(([key, count]) => [key, __('index.source.' + (key === 'auto-register' ? 'autoRegister' : key)) + ' (' + count + ')']), filters.source || 'all');
+        },
+
+        _getMethodCounts: function(routes) {
+            const counts = { all: routes.length, GET: 0, POST: 0, PUT: 0, DELETE: 0, PATCH: 0, HEAD: 0, OPTIONS: 0 };
+            routes.forEach(route => {
+                const methods = route.match?.methods ?? route.methods;
+                (Array.isArray(methods) ? methods : []).forEach(method => { counts[method] = (counts[method] || 0) + 1; });
             });
             return counts;
         },
-        
+
         _getSourceCounts: function(routes) {
-            return {
-                all: routes.length,
-                'config': routes.filter(r => (r.source || 'config') === 'config').length,
-                'dynamic': routes.filter(r => r.source === 'dynamic').length,
-                'dashboard': routes.filter(r => r.source === 'dashboard').length,
-                'auto-register': routes.filter(r => r.source === 'auto-register').length
-            };
+            return { all: routes.length,
+                config: routes.filter(r => (r.source || 'config') === 'config').length,
+                dynamic: routes.filter(r => r.source === 'dynamic').length,
+                dashboard: routes.filter(r => r.source === 'dashboard').length,
+                'auto-register': routes.filter(r => r.source === 'auto-register').length };
         },
 
         _getClusterCounts: function(routes) {
-            var counts = { all: routes.length };
-            routes.forEach(function(route) {
-                var cid = route.clusterId || '(none)';
-                counts[cid] = (counts[cid] || 0) + 1;
-            });
+            const counts = Object.create(null);
+            routes.forEach(route => { const id = route.clusterId || '(none)'; counts[id] = (counts[id] || 0) + 1; });
             return counts;
         },
 
         _getClusterList: function() {
-            var clusters = window.DashboardState.get('data.clusters') || [];
-            return clusters.map(function(c) { return c.clusterId; }).filter(Boolean);
+            const state = window.DashboardState;
+            return [...new Set([...(state.get('data.clusters') || []).map(c => c.clusterId), ...(state.get('data.routes') || []).map(r => r.clusterId)].filter(Boolean))];
         },
-                        
+
         _bindFilterEvents: function() {
-            const self = this;
-            
-            // Search input - optimized debounced live search
-            const searchInput = document.getElementById('route-search-input');
-            if (searchInput) {
-                let searchTimeout = null;
-                let lastValue = '';
-                
-                searchInput.addEventListener('input', function(e) {
-                    const value = e.target.value;
-                    
-                    // Clear existing timeout
-                    clearTimeout(searchTimeout);
-                    
-                    // Empty value or first character - immediate response
-                    if (!value || !lastValue) {
-                        window.DashboardState.set('filters.routes.search', value);
-                        self.renderRoutes();
-                    } else {
-                        // Debounced for subsequent typing
-                        searchTimeout = setTimeout(function() {
-                            window.DashboardState.set('filters.routes.search', value);
-                            self.renderRoutes();
-                        }, 200); // Reduced from 300ms to 200ms for better responsiveness
-                    }
-                    
-                    lastValue = value;
-                    
-                    // Update clear button visibility immediately
-                    const clearBtn = document.getElementById('route-clear-btn');
-                    if (clearBtn) {
-                        clearBtn.style.display = value ? '' : 'none';
-                    }
+            this._filterEvents?.abort();
+            this._filterEvents = new AbortController();
+            const bind = (id, event, handler) => document.getElementById(id).addEventListener(event, handler, { signal: this._filterEvents.signal });
+            const search = document.getElementById('route-search-input');
+            const applySearch = () => {
+                clearTimeout(this._searchTimer);
+                window.DashboardState.set('filters.routes.search', search.value);
+                this.renderRoutes();
+            };
+            bind('route-search-input', 'compositionstart', () => { this._composing = true; clearTimeout(this._searchTimer); });
+            bind('route-search-input', 'compositionend', () => { this._composing = false; applySearch(); });
+            bind('route-search-input', 'input', event => {
+                clearTimeout(this._searchTimer);
+                document.getElementById('route-clear-btn').hidden = !(search.value || this._hasFilters());
+                if (this._composing || event.isComposing) return;
+                if (!search.value) applySearch();
+                else this._searchTimer = setTimeout(applySearch, 200);
+            });
+            bind('route-search-input', 'keydown', event => {
+                if (event.key === 'Escape' && !this._composing) { event.preventDefault(); search.value = ''; applySearch(); }
+            });
+            bind('route-clear-btn', 'click', () => this.clearFilters());
+            bind('route-refresh-btn', 'click', event => {
+                if (window.DashboardLoading) window.DashboardLoading.withButton(event.currentTarget, __('loading.refreshing'), () => this.loadRoutes(true));
+                else this.loadRoutes(true);
+            });
+            [['cluster', 'clusterId'], ['method', 'method'], ['source', 'source']].forEach(([id, key]) => {
+                bind('route-' + id + '-select', 'change', event => {
+                    window.DashboardState.set('filters.routes.' + key, event.target.value);
+                    this.renderRoutes();
                 });
-
-                // Handle Escape key to clear search
-                searchInput.addEventListener('keydown', function(e) {
-                    if (e.key === 'Escape') {
-                        searchInput.value = '';
-                        window.DashboardState.set('filters.routes.search', '');
-                        self.renderRoutes();
-                        searchInput.blur();
-                    }
-                });
-            }
-            
-            // Clear button
-            const clearBtn = document.getElementById('route-clear-btn');
-            if (clearBtn) {
-                clearBtn.addEventListener('click', function() {
-                    const input = document.getElementById('route-search-input');
-                    if (input) {
-                        input.value = '';
-                        input.focus();
-                    }
-                    window.DashboardState.set('filters.routes.search', '');
-                    window.DashboardState.set('filters.routes.method', 'all');
-                    window.DashboardState.set('filters.routes.source', 'all');
-                    window.DashboardState.set('filters.routes.clusterId', '');
-                    self.renderRoutes();
-                    
-                    // Update clear button
-                    clearBtn.style.display = 'none';
-                });
-            }
-            
-            // Refresh button
-            const refreshBtn = document.getElementById('route-refresh-btn');
-            if (refreshBtn) {
-                refreshBtn.addEventListener('click', function() {
-                    if (window.DashboardLoading) {
-                        window.DashboardLoading.withButton(refreshBtn, __('loading.refreshing'), function() { return self.loadRoutes(true); });
-                    } else {
-                        self.loadRoutes(true);
-                    }
-                });
-            }
-            
-            // Method select - immediate filter
-            const methodSelect = document.getElementById('route-method-select');
-            if (methodSelect) {
-                methodSelect.addEventListener('change', function(e) {
-                    window.DashboardState.set('filters.routes.method', e.target.value);
-                    self.renderRoutes();
-                });
-            }
-            
-            // Source select - immediate filter
-            const sourceSelect = document.getElementById('route-source-select');
-            if (sourceSelect) {
-                sourceSelect.addEventListener('change', function(e) {
-                    window.DashboardState.set('filters.routes.source', e.target.value);
-                    self.renderRoutes();
-                });
-            }
-
-            // Cluster select - immediate filter
-            const clusterSelect = document.getElementById('route-cluster-select');
-            if (clusterSelect) {
-                clusterSelect.addEventListener('change', function(e) {
-                    window.DashboardState.set('filters.routes.clusterId', e.target.value);
-                    self.renderRoutes();
-                });
-            }
-            
-            // Add button
-            const addBtn = document.getElementById('route-add-btn');
-            if (addBtn) {
-                addBtn.disabled = false;
-                addBtn.removeAttribute('aria-disabled');
-                addBtn.addEventListener('click', function(e) {
-                    e.preventDefault();
-                    self.showAddModal();
-                });
-            }
+            });
+            bind('route-add-btn', 'click', () => this.showAddModal());
         },
 
         renderRouteCards: function(routes) {
@@ -634,10 +511,12 @@
             window.DashboardDOM.clear(tbody);
 
             const expandedRoutes = window.DashboardState.get('ui.expandedRoutes') || new Set();
+            const generation = this._renderSequence;
             const batchSize = 80;
             let index = 0;
 
             const renderBatch = function() {
+                if (generation !== this._renderSequence || !tbody.isConnected) return;
                 const fragment = document.createDocumentFragment();
                 const end = Math.min(index + batchSize, routes.length);
 
@@ -766,7 +645,21 @@
             var expandIcon = window.DashboardDOM.create('i', {
                 className: 'bi bi-chevron-right row-expand-icon' + (isExpanded ? ' expanded' : '')
             });
-            tdExpand.appendChild(expandIcon);
+            const expandButton = document.createElement('button');
+            expandButton.type = 'button';
+            expandButton.className = 'btn btn-sm btn-outline-secondary route-expand';
+            expandButton.setAttribute('aria-expanded', String(isExpanded));
+            expandButton.setAttribute('aria-label', __(isExpanded ? 'index.route.collapse' : 'index.route.expand') + ': ' + route.routeId);
+            expandIcon.setAttribute('aria-hidden', 'true');
+            expandButton.appendChild(expandIcon);
+            expandButton.addEventListener('click', event => {
+                event.stopPropagation();
+                this.toggleRoute(route.routeId);
+                // Preserve keyboard focus if a renderer replaces the row.
+                const row = [...document.querySelectorAll('#route-tbody tr[data-route-id]')].find(el => el.dataset.routeId === route.routeId);
+                row?.querySelector('.route-expand')?.focus();
+            });
+            tdExpand.appendChild(expandButton);
             tr.appendChild(tdExpand);
 
             // Order
@@ -1430,6 +1323,15 @@
         buildYarpRoute: function(route, options) {
             options = options || {};
             const self = this;
+            if (route.nativeConfig && typeof route.nativeConfig === 'object') {
+                const yarpRoute = JSON.parse(JSON.stringify(route.nativeConfig));
+                delete yarpRoute.RouteId;
+                const preservedPolicyMeta = {};
+                if (options.stripPolicyMeta && yarpRoute.Metadata) Object.keys(yarpRoute.Metadata).forEach(key => {
+                    if (self._isPolicyMetaKey(key)) { preservedPolicyMeta[key] = yarpRoute.Metadata[key]; delete yarpRoute.Metadata[key]; }
+                });
+                return { yarpRoute, preservedPolicyMeta };
+            }
             const match = route.match || {};
             const yarpRoute = {
                 "ClusterId": route.clusterId || route.clusterKey || ""
@@ -1680,6 +1582,10 @@
                     expandIcon.classList.toggle('expanded', !current);
                 }
                 
+                const expandButton = routeRow.querySelector('.route-expand');
+                expandButton?.setAttribute('aria-expanded', String(!current));
+                expandButton?.setAttribute('aria-label', __(!current ? 'index.route.collapse' : 'index.route.expand') + ': ' + routeId);
+
                 // Toggle detail row visibility
                 const detailRow = routeRow.nextElementSibling;
                 if (detailRow && detailRow.classList.contains('route-detail-row')) {
@@ -1708,59 +1614,13 @@
         },
 
         showAddFormModal: async function() {
+            await this.ensureClustersLoaded();
+            const clusters = window.DashboardState.get('data.clusters') || [];
+            if (!clusters.length) { window.DashboardModals.showWarning(__('index.route.noClusters')); return; }
             const self = this;
-
-            // Get available clusters (lazy-load if not yet fetched)
-            let clusters = window.DashboardState.get('data.clusters') || [];
-            if (clusters.length === 0) {
-                await self.ensureClustersLoaded();
-                clusters = window.DashboardState.get('data.clusters') || [];
-            }
-            const clusterIds = clusters.map(c => c.clusterId);
-
-            // If no clusters, show warning
-            if (clusterIds.length === 0) {
-                window.DashboardModals.showWarning(__('index.route.noClusters'));
-                return;
-            }
-
-            const clusterOptions = clusterIds.map(id => ({ value: id, label: id }));
-
-            window.DashboardModals.showFormModal({
-                title: __('modal.addRoute'),
-                icon: 'bi-plus-circle',
-                size: 'lg',
-                fields: [
-                    { name: 'routeId', label: 'Route ID', type: 'text', required: true, placeholder: 'my-route' },
-                    { name: 'clusterId', label: __('index.route.clusterId') || 'Cluster ID', type: 'select', required: true, options: clusterOptions, value: clusterIds[0] },
-                    { name: 'matchPath', label: __('index.route.matchPath') || 'Match Path', type: 'text', required: true, placeholder: '/api/service/{**catchAll}', value: '/api/service/{**catchAll}' },
-                    { name: 'order', label: __('index.route.order') || 'Order', type: 'number', value: '50', min: '0', max: '1000' }
-                ],
-                data: { clusterId: clusterIds[0], matchPath: '/api/service/{**catchAll}', order: '50' },
-                jsonModeCallback: function() {
-                    self._showAddJsonModal();
-                },
-                onSave: function(formData) {
-                    const routeConfig = {
-                        ClusterId: formData.clusterId,
-                        Order: parseInt(formData.order) || 50,
-                        Match: {
-                            Path: formData.matchPath || '/api/{**catchAll}'
-                        }
-                    };
-
-                    if (!routeConfig.ClusterId || !routeConfig.ClusterId.trim()) {
-                        window.DashboardModals.showError(__('index.route.invalidCluster'));
-                        return false;
-                    }
-                    if (!routeConfig.Match.Path) {
-                        window.DashboardModals.showError(__('index.route.invalidMatch'));
-                        return false;
-                    }
-
-                    self.saveRouteFromJson(routeConfig, formData.routeId);
-                    return true;
-                }
+            window.DashboardModals.showRouteEditor({
+                title: __('modal.addRoute'), data: { ClusterId: clusters[0].clusterId, Order: 50, Match: { Path: '/api/service/{**catchAll}' } },
+                onSave: (data, id) => self.saveRouteFromJson(data, id)
             });
         },
 
@@ -1813,25 +1673,24 @@
                     }
 
                     // Save route
-                    self.saveRouteFromJson(parsedData);
-                    return true;
+                    return self.saveRouteFromJson(parsedData);
                 }
             });
         },
         
-        saveRouteFromJson: async function(routeConfig, routeId) {
+        saveRouteFromJson: async function(routeConfig, routeId, revision) {
             try {
                 // Generate routeId from user input or from existing
                 if (!routeId) {
                     const id = await this.promptRouteId();
-                    if (!id) return;
+                    if (!id) throw new Error(__('modal.idRequired'));
                     routeId = id;
                 }
         
                 window.DashboardModals.showInfo(__('index.route.saving'));
         
                 // Convert to API format (YARP format is already correct)
-                const response = await window.DashboardApi.endpoints.saveRoute(routeId, routeConfig);
+                const response = await window.DashboardApi.endpoints.saveRoute(routeId, routeConfig, revision);
         
                 window.DashboardModals.showSuccess(__('index.route.saved'));
                 await this.loadRoutes(true);
@@ -1842,6 +1701,7 @@
             } catch (error) {
                 console.error('[Routes] Save failed:', error);
                 window.DashboardModals.showError(__('index.route.saveFailed') + error.message);
+                throw error;
             }
         },
         
@@ -1919,84 +1779,27 @@
         },
 
         showEditModal: function(routeId) {
-            const self = this;
-                    
-            // Get route data
-            const routes = window.DashboardState.get('data.routes') || [];
-            const route = routes.find(r => r.routeId === routeId);
-                    
-            if (!route) {
-                window.DashboardModals.showError(__('index.route.notFound'));
-                return;
-            }
-
-            // Build the full native YARP route config for the JSON editor, exposing every
-            // supported property and keeping policy-managed metadata out of the raw editor.
+            const route = (window.DashboardState.get('data.routes') || []).find(item => item.routeId === routeId);
+            if (!route) { window.DashboardModals.showError(__('index.route.notFound')); return; }
             const built = this.buildYarpRoute(route, { stripPolicyMeta: true });
-            const yarpRoute = built.yarpRoute;
-            const _preservedPolicyMeta = built.preservedPolicyMeta;
-
-            window.DashboardModals.showJsonModal({
-                title: __('modal.editRoute'),
-                data: yarpRoute,
-                schemaType: 'route',
-                size: 'xl',
-                hint: __('modal.policyManagedHint') || undefined,
-                editableId: {
-                    label: 'Route ID',
-                    value: routeId,
-                    original: routeId,
-                    placeholder: __('modal.routeIdPlaceholder'),
-                    readOnly: true
-                },
-                onSave: function(parsedData, newId) {
-                    // Validate route config
-                    if (!parsedData.ClusterId || !parsedData.ClusterId.trim()) {
-                        window.DashboardModals.showError(__('index.route.invalidCluster'));
-                        return false;
-                    }
-                    if (!parsedData.Match || (!parsedData.Match.Path && !parsedData.Match.Hosts)) {
-                        window.DashboardModals.showError(__('index.route.invalidMatch'));
-                        return false;
-                    }
-
-                    // Merge back preserved policy metadata before saving
-                    if (Object.keys(_preservedPolicyMeta).length > 0) {
-                        if (!parsedData.Metadata) parsedData.Metadata = {};
-                        Object.keys(_preservedPolicyMeta).forEach(function(key) {
-                            parsedData.Metadata[key] = _preservedPolicyMeta[key];
-                        });
-                    }
-
-                    if (newId && newId !== routeId) {
-                        window.DashboardModals.showError(__('route.renameOnly'));
-                        return false;
-                    }
-
-                    self.saveRouteFromJson(parsedData, routeId);
-                    return true;
+            const self = this;
+            window.DashboardModals.showRouteEditor({
+                title: __('modal.editRoute'), id: routeId, data: built.yarpRoute,
+                onSave: (data, id) => {
+                    if (id !== routeId) throw new Error(__('route.renameOnly'));
+                    if (Object.keys(built.preservedPolicyMeta).length) data.Metadata = { ...data.Metadata, ...built.preservedPolicyMeta };
+                    return self.saveRouteFromJson(data, id, route.revision);
                 }
             });
         },
 
         showRenameModal: function(routeId) {
-            const newId = prompt(__('route.renamePrompt'), routeId);
-            if (newId === null) return;
-            const trimmed = newId.trim();
-            if (!trimmed || trimmed === routeId) return;
-
-            const route = (window.DashboardState.get('data.routes') || []).find(r => r.routeId === routeId);
-            if (!route) {
-                window.DashboardModals.showError(__('route.notFound'));
-                return;
-            }
-
-            this.renameRoute(routeId, trimmed, {
-                ClusterId: route.clusterId,
-                matchPath: route.match?.path || route.matchPath || route.path,
-                Order: route.order,
-                Transforms: route.transforms
-            });
+            const route=(window.DashboardState.get('data.routes')||[]).find(item=>item.routeId===routeId);
+            if(!route){window.DashboardModals.showError(__('route.notFound'));return;}
+            window.DashboardModals.showFormModal({title:__('route.renamePrompt'),size:'sm',fields:[{name:'newId',label:__('route.renamePrompt'),required:true,value:routeId}],onSave:values=>{
+                const newId=values.newId.trim();if(newId===routeId)return;
+                return this.renameRoute(routeId,newId,{ClusterId:route.clusterId,matchPath:route.match?.path||route.matchPath||route.path,Order:route.order,Transforms:route.transforms});
+            }});
         },
 
         renameRoute: async function(oldId, newId, routeConfig) {
@@ -2025,7 +1828,7 @@
                 }));
             } catch (error) {
                 console.error('[Routes] Rename failed:', error);
-                window.DashboardModals.showError(__('index.route.renameFailed') + error.message);
+                throw error;
             }
         },
 
@@ -2058,17 +1861,13 @@
         },
 
         setupEvents: function() {
-            // Refresh shortcut
-            document.addEventListener('dashboard:shortcut:refresh', async () => {
-                await this.loadRoutes();
-            });
-
-            // Locale change
+            const options = { signal: this._events.signal };
+            document.addEventListener('dashboard:shortcut:refresh', () => this.loadRoutes(true), options);
             document.addEventListener('dashboard:localeChange', () => {
+                clearTimeout(this._searchTimer);
+                document.getElementById('route-filter-container')?.replaceChildren();
                 this.renderRoutes();
-            });
-
-            // Setup event delegation for card and table views
+            }, options);
             this._setupEventDelegation();
         },
 

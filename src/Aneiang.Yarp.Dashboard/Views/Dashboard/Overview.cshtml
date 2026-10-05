@@ -29,7 +29,7 @@
     <div class="col-lg-3 col-md-4 col-sm-6">
         <div class="stat-card stat-card--blue" style="border-left: 3px solid #3b82f6;">
             <div class="d-flex align-items-center gap-3">
-                <a href="/@prefix/clusters" class="stat-card__icon text-decoration-none"><i class="bi bi-diagram-3"></i></a>
+                <a href="/@prefix/clusters" class="stat-card__icon text-decoration-none" aria-label="服务集群" data-i18n-aria-label="index.stat.clusters"><i class="bi bi-diagram-3"></i></a>
                 <div class="stat-card__body">
                     <div class="stat-card__value stat-value-animated" id="stat-clusters">-</div>
                     <div class="stat-card__label" data-i18n="index.stat.clusters">服务集群</div>
@@ -43,11 +43,11 @@
             <div class="d-flex align-items-center gap-3">
                 <div class="stat-card__icon"><i class="bi bi-heart-pulse"></i></div>
                 <div class="stat-card__body">
-                    <div class="stat-card__value stat-value-animated" id="stat-healthy" style="color:#22c55e;">-</div>
+                    <div class="stat-card__value stat-value-animated" id="stat-healthy" style="color:#047857;">-</div>
                     <div class="stat-card__label" data-i18n="index.stat.health">健康状态</div>
                     <div class="stat-card__trend">
-                        <span style="color:#22c55e;"><span class="health-dot">●</span> <span id="stat-healthy-count">0</span></span>
-                        <span style="color:#f59e0b;margin-left:8px;"><span class="health-dot">●</span> <span id="stat-unknown-count">0</span></span>
+                        <span style="color:#047857;"><span class="health-dot">●</span> <span id="stat-healthy-count">0</span></span>
+                        <span style="color:#b45309;margin-left:8px;"><span class="health-dot">●</span> <span id="stat-unknown-count">0</span></span>
                         <span style="color:#ef4444;margin-left:8px;"><span class="health-dot">●</span> <span id="stat-unhealthy-count">0</span></span>
                     </div>
                 </div>
@@ -57,7 +57,7 @@
     <div class="col-lg-3 col-md-4 col-sm-6">
         <div class="stat-card stat-card--amber" style="border-left: 3px solid #f59e0b;">
             <div class="d-flex align-items-center gap-3">
-                <a href="/@prefix/routes" class="stat-card__icon text-decoration-none"><i class="bi bi-signpost-split"></i></a>
+                <a href="/@prefix/routes" class="stat-card__icon text-decoration-none" aria-label="路由规则" data-i18n-aria-label="index.stat.routes"><i class="bi bi-signpost-split"></i></a>
                 <div class="stat-card__body">
                     <div class="stat-card__value stat-value-animated" id="stat-routes">-</div>
                     <div class="stat-card__label" data-i18n="index.stat.routes">路由规则</div>
@@ -154,7 +154,7 @@
         <div class="card-header-actions">
             <span class="pulse-dot me-1"></span>
             <span class="badge bg-success" id="current-qps">0 req/s</span>
-            <select class="form-select form-select-sm" id="chart-time-range" style="width:110px;" onchange="OpsModule.changeTimeRange(this.value)">
+            <select class="form-select form-select-sm" id="chart-time-range" aria-label="流量统计时间范围" data-i18n-aria-label="a11y.trafficRange" style="width:110px;" onchange="OpsModule.changeTimeRange(this.value)">
                 <option value="5" data-i18n="overview.chart.timeRange.5min">5分钟</option>
                 <option value="15" selected data-i18n="overview.chart.timeRange.15min">15分钟</option>
                 <option value="60" data-i18n="overview.chart.timeRange.1hour">1小时</option>
@@ -199,7 +199,7 @@
     <div class="col-md-6">
         <div class="card-panel h-100">
             <div class="card-header">
-                <span><i class="bi bi-stopwatch me-2" style="color:#f59e0b;"></i><span data-i18n="overview.top.slowClusters">Top 延迟集群</span></span>
+                <span><i class="bi bi-stopwatch me-2" style="color:#b45309;"></i><span data-i18n="overview.top.slowClusters">Top 延迟集群</span></span>
                 <span class="badge bg-warning text-dark" id="slow-clusters-count">0</span>
             </div>
             <div class="card-body p-0">

@@ -1,0 +1,12 @@
+.session-filters { display:flex; flex-wrap:wrap; align-items:end; gap:12px; margin:16px 0; }
+.session-filters label { display:flex; flex-direction:column; gap:6px; max-width:100%; }
+.session-filters input { width:320px; max-width:100%; }
+.session-table { max-width:100%; overflow-x:auto; }
+.session-table table { min-width:960px; }
+.session-table td { vertical-align:top; overflow-wrap:anywhere; }
+.session-agent { display:inline-block; max-width:260px; }
+.session-table small { line-height:1.6; }
+.session-pagination { display:flex; flex-wrap:wrap; align-items:center; gap:14px; margin-top:16px; }
+.session-notice:empty { display:none; }
+.session-notice { padding:12px; border:1px solid var(--console-border,#d8e4f2); border-radius:8px; }
+@media(max-width:600px) { .session-filters label { width:100%; } .session-filters input { width:100%; } }

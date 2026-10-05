@@ -77,5 +77,14 @@
   "route.notFound": "未找到路由配置",
   "route.renameOnly": "Route ID 不能在普通编辑中修改，请使用专用重命名功能。",
   "route.renamePrompt": "请输入新的 Route ID",
-  "route.renameTitle": "重命名 Route ID"
+  "route.renameTitle": "重命名 Route ID",
+
+  "index.route.sourceLabel": "来源",
+  "index.route.noMatchHelp": "调整搜索或筛选条件，也可以清除全部筛选。",
+  "index.route.collapse": "收起路由详情",
+  "index.route.expand": "展开路由详情",
+  "index.route.noMatch": "没有符合筛选条件的路由",
+  "index.route.invalidResponse": "路由或集群响应格式不正确",
+  "index.route.searchLabel": "搜索路由",
+  "index.route.addAction": "新增路由"
 }

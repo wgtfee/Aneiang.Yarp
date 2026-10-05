@@ -42,15 +42,20 @@
             timeout = config.timeout,
             parseJson = true,
             requireAuth = true,
-            silent = false
+            silent = false, signal = null
         } = options;
 
+        if (window.__dashboard?.canEdit === false && !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())) {
+            const error = new Error(__('api.readOnly')); error.status = 403; throw error;
+        }
         const fullUrl = url.startsWith('http') ? url : `${config.baseUrl}${url}`;
 
         const requestHeaders = {
             'Content-Type': 'application/json',
             ...headers
         };
+
+        if (body instanceof FormData) delete requestHeaders['Content-Type'];
 
         if (requireAuth) {
             const token = this.getToken();
@@ -59,14 +64,19 @@
             }
         }
 
+        const controller = new AbortController();
+        const cancel = () => controller.abort(signal.reason);
+        if (signal?.aborted) cancel();
+        else signal?.addEventListener('abort', cancel, { once: true });
+        const timer = setTimeout(() => controller.abort(new DOMException('Request timeout', 'TimeoutError')), timeout);
         const fetchOptions = {
             method,
             headers: requestHeaders,
-            signal: AbortSignal.timeout(timeout)
+            signal: controller.signal
         };
 
         if (body) {
-            fetchOptions.body = typeof body === 'string' ? body : JSON.stringify(body);
+            fetchOptions.body = typeof body === 'string' || body instanceof FormData ? body : JSON.stringify(body);
         }
 
         // Notify global loading indicator (begin/end paired even on error).
@@ -77,14 +87,15 @@
 
             if (response.status === 401) {
                 this.handleAuthError();
-                throw new Error('Unauthorized');
+                const error = new Error('Unauthorized'); error.status = 401; throw error;
             }
 
             if (response.status >= 400) {
-                let errMsg = `Request failed: ${response.status}`;
+                let errMsg = `Request failed: ${response.status}`, traceId = response.headers.get('X-Trace-Id');
                 try {
                     const errBody = await response.json();
-                    errMsg = errBody.title || errBody.message || errBody.detail || errMsg;
+                    traceId = errBody.traceId || traceId;
+                    errMsg = errBody.error || errBody.title || errBody.message || errBody.detail || errMsg;
                     // If there are validation errors, include them
                     if (errBody.errors) {
                         const details = Object.entries(errBody.errors)
@@ -93,7 +104,7 @@
                         if (details) errMsg = details;
                     }
                 } catch (_) { /* use default message */ }
-                throw new Error(errMsg);
+                const error = new Error(errMsg); error.status = response.status; error.traceId = traceId; throw error;
             }
 
             if (response.status >= 500) {
@@ -109,9 +120,9 @@
                         return data.data !== undefined ? data.data : data;
                     } else if (data.code === 401) {
                         this.handleAuthError();
-                        throw new Error(data.message || 'Unauthorized');
+                        const error = new Error(data.message || 'Unauthorized'); error.status = 401; throw error;
                     } else {
-                        throw new Error(data.message || `API error: ${data.code}`);
+                        const error = new Error(data.message || `API error: ${data.code}`); error.status = data.code; error.traceId = data.traceId; throw error;
                     }
                 }
 
@@ -122,11 +133,14 @@
             return response;
 
         } catch (error) {
-            if (error.name === 'AbortError') {
-                throw new Error('Request timeout');
+            if (signal?.aborted) throw error;
+            if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+                const timeoutError = new Error(__('api.timeout')); timeoutError.name = 'TimeoutError'; throw timeoutError;
             }
             throw error;
         } finally {
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', cancel);
             if (!silent && window.DashboardLoading) window.DashboardLoading.end();
         }
     };
@@ -203,8 +217,9 @@
         localStorage.removeItem('dashboard_token');
         
         // Redirect to login if not already there
-        if (!window.location.pathname.includes('/login')) {
-            window.location.href = `${config.baseUrl}/login`;
+        const loginUrl=window.__dashboard?.loginUrl||`${config.baseUrl}/login`;
+        if (!window.location.pathname.startsWith(loginUrl)) {
+            window.location.href = loginUrl;
         }
     };
 
@@ -220,29 +235,29 @@
 
     window.DashboardApi.endpoints = {
         // Info
-        getInfo: () => DashboardApi.get('/api/info'),
+        getInfo: (options) => DashboardApi.get('/api/info', null, options),
 
         // Clusters (read-only list; CRUD via /api/config/*)
-        getClusters: () => DashboardApi.get('/api/clusters'),
+        getClusters: (options) => DashboardApi.get('/api/clusters', null, options),
 
         // Routes (read-only list; CRUD via /api/config/*)
-        getRoutes: () => DashboardApi.get('/api/routes'),
+        getRoutes: (options) => DashboardApi.get('/api/routes', null, options),
 
         // Logs
-        getLogs: (count = 100) => DashboardApi.get('/api/logs', { count }),
+        getLogs: (count = 100, options) => DashboardApi.get('/api/logs', { count }, options),
         clearLogs: () => DashboardApi.delete('/api/logs'),
-        getLogHistory: (params) => DashboardApi.get('/api/logs/history', params),
+        getLogHistory: (params, options) => DashboardApi.get('/api/logs/history', params, options),
         getLogDetail: (id) => DashboardApi.get(`/api/logs/detail/${id}`),
-        getLogStats: () => DashboardApi.get('/api/logs/stats'),
-        getLogSettings: () => DashboardApi.get('/api/logs/settings'),
+        getLogStats: (options) => DashboardApi.get('/api/logs/stats', null, options),
+        getLogSettings: (options) => DashboardApi.get('/api/logs/settings', null, options),
         updateLogSettings: (data) => DashboardApi.put('/api/logs/settings', data),
         resetLogSettings: () => DashboardApi.put('/api/logs/settings/reset', {}),
 
         // Statistics
-        getStats: () => DashboardApi.get('/api/stats'),
+        getStats: (options) => DashboardApi.get('/api/stats', null, options),
 
         // Config History
-        getHistory: () => DashboardApi.get('/api/config/history'),
+        getHistory: (options) => DashboardApi.get('/api/config/history', null, options),
         clearConfigHistory: () => DashboardApi.delete('/api/config/history'),
         rollback: (versionId) => DashboardApi.post(`/api/config/rollback/${versionId}`),
         createSnapshot: (description) => DashboardApi.post('/api/config/snapshot', { description }),
@@ -257,7 +272,7 @@
         saveCluster: (clusterId, config) => DashboardApi.put(`/api/config/clusters/${clusterId}`, config),
         deleteClusterConfig: (clusterId) => DashboardApi.delete(`/api/config/clusters/${clusterId}`),
         renameCluster: (oldClusterId, config) => DashboardApi.put(`/api/config/clusters/${oldClusterId}/rename`, config),
-        saveRoute: (routeId, config) => DashboardApi.put(`/api/config/routes/${routeId}`, config),
+        saveRoute: (routeId, config, revision) => DashboardApi.request(`/api/config/routes/${encodeURIComponent(routeId)}`, { method: 'PUT', body: config, headers: revision ? { 'If-Match': '"' + revision + '"' } : {} }),
         deleteRouteConfig: (routeId) => DashboardApi.delete(`/api/config/routes/${routeId}`),
         getConfigHistory: () => DashboardApi.get('/api/config/history'),
         rollbackConfig: (versionId) => DashboardApi.post(`/api/config/rollback/${versionId}`),
@@ -267,11 +282,11 @@
         getAuditLogs: (count, action) => DashboardApi.get('/api/audit-logs', { count: count || 100, action: action || '' }),
 
         // Circuit Breaker
-        getCircuitBreakerStatus: () => DashboardApi.get('/api/circuit-breaker/status'),
+        getCircuitBreakerStatus: (options) => DashboardApi.get('/api/circuit-breaker/status', null, options),
         resetCircuitBreakers: () => DashboardApi.post('/api/circuit-breaker/reset', {}),
 
         // Policies
-        getPolicies: (type) => DashboardApi.get('/api/policies/' + type),
+        getPolicies: (type, options) => DashboardApi.get('/api/policies/' + type, null, options),
         getPolicy: (type, id) => DashboardApi.get('/api/policies/' + type + '/' + id),
         createPolicy: (type, data) => DashboardApi.post('/api/policies/' + type, data),
         updatePolicy: (type, id, data) => DashboardApi.put('/api/policies/' + type + '/' + id, data),
@@ -282,23 +297,23 @@
         getClusterPoliciesForCluster: (clusterId) => DashboardApi.get('/api/policies/clusters/for-cluster/' + encodeURIComponent(clusterId)),
 
         // Plugins
-        getPlugins: () => DashboardApi.get('/api/plugins'),
+        getPlugins: (options) => DashboardApi.get('/api/plugins', null, options),
         getPlugin: (id) => DashboardApi.get('/api/plugins/' + id),
         togglePlugin: (id, enabled) => DashboardApi.post('/api/plugins/' + id + '/toggle', { enabled }),
         resetPlugins: () => DashboardApi.post('/api/plugins/reset'),
 
         // WAF Settings
-        getWafSettings: () => DashboardApi.get('/api/config/waf'),
+        getWafSettings: (options) => DashboardApi.get('/api/config/waf', null, options),
         saveWafSettings: (data) => DashboardApi.put('/api/config/waf', data),
 
         // Health Check
-        getHealthCheckStatus: () => DashboardApi.get('/api/health-check/status'),
+        getHealthCheckStatus: (options) => DashboardApi.get('/api/health-check/status', null, options),
         getHealthDetails: () => DashboardApi.get('/api/health-check/details'),
-        getClusterHealthConfigs: () => DashboardApi.get('/api/health-check/clusters'),
+        getClusterHealthConfigs: (options) => DashboardApi.get('/api/health-check/clusters', null, options),
         getHealthSummary: () => DashboardApi.get('/api/operations/health-summary'),
 
         // Operations (Enhanced Dashboard)
-        getTrafficData: (minutes) => DashboardApi.get('/api/operations/traffic', { minutes }),
+        getTrafficData: (minutes, options) => DashboardApi.get('/api/operations/traffic', { minutes }, options),
         getOpsAlertSummary: () => DashboardApi.get('/api/operations/alert-summary'),
         getTopIssues: (count) => DashboardApi.get('/api/operations/top-issues', { count }),
         exportSnapshot: () => DashboardApi.get('/api/operations/snapshot'),
@@ -327,11 +342,11 @@
         sendTestNotification: (data) => DashboardApi.post('/api/notifications/test', data || {}),
 
         // AI Module
-        getAIStatus: () => DashboardApi.get('/api/ai/status'),
-        getAISettings: () => DashboardApi.get('/api/ai/settings'),
+        getAIStatus: (options) => DashboardApi.get('/api/ai/status', null, options),
+        getAISettings: (options) => DashboardApi.get('/api/ai/settings', null, options),
         saveAISettings: (data) => DashboardApi.put('/api/ai/settings', data),
         getAITools: () => DashboardApi.get('/api/ai/tools'),
-        getAIAnalysis: (count, type) => DashboardApi.get('/api/ai/analysis', { count: count || 20, type: type || '' }),
+        getAIAnalysis: (count, type, options) => DashboardApi.get('/api/ai/analysis', { count: count || 20, type: type || '' }, options),
         triggerAIAnalysis: () => DashboardApi.post('/api/ai/analyze'),
         deleteAIAnalysis: (id) => DashboardApi.delete(`/api/ai/analysis/${id}`),
         getAISessions: (count) => DashboardApi.get('/api/ai/sessions', { count: count || 50 }),
@@ -342,16 +357,16 @@
     // Aliases: expose top-level convenience methods (used by page-level JS)
     window.DashboardApi.getRoutes = () => DashboardApi.endpoints.getRoutes();
     window.DashboardApi.getClusters = () => DashboardApi.endpoints.getClusters();
-    window.DashboardApi.getCircuitBreakerStatus = () => DashboardApi.endpoints.getCircuitBreakerStatus();
+    window.DashboardApi.getCircuitBreakerStatus = (options) => DashboardApi.endpoints.getCircuitBreakerStatus(options);
     window.DashboardApi.resetCircuitBreakers = () => DashboardApi.endpoints.resetCircuitBreakers();
-    window.DashboardApi.getPolicies = (type) => DashboardApi.endpoints.getPolicies(type);
+    window.DashboardApi.getPolicies = (type, options) => DashboardApi.endpoints.getPolicies(type, options);
     window.DashboardApi.getPolicy = (type, id) => DashboardApi.endpoints.getPolicy(type, id);
     window.DashboardApi.createPolicy = (type, data) => DashboardApi.endpoints.createPolicy(type, data);
     window.DashboardApi.updatePolicy = (type, id, data) => DashboardApi.endpoints.updatePolicy(type, id, data);
     window.DashboardApi.deletePolicy = (type, id) => DashboardApi.endpoints.deletePolicy(type, id);
     window.DashboardApi.applyPolicy = (type, id, targetId) => DashboardApi.endpoints.applyPolicy(type, id, targetId);
     window.DashboardApi.unapplyPolicy = (type, id, targetId) => DashboardApi.endpoints.unapplyPolicy(type, id, targetId);
-    window.DashboardApi.getPlugins = () => DashboardApi.endpoints.getPlugins();
+    window.DashboardApi.getPlugins = (options) => DashboardApi.endpoints.getPlugins(options);
     window.DashboardApi.getPlugin = (id) => DashboardApi.endpoints.getPlugin(id);
     window.DashboardApi.togglePlugin = (id, enabled) => DashboardApi.endpoints.togglePlugin(id, enabled);
     window.DashboardApi.resetPlugins = () => DashboardApi.endpoints.resetPlugins();

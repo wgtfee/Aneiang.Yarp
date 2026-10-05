@@ -48,7 +48,12 @@ public class RouteConfigController : ConfigControllerBase
             RouteConfig? route;
             try
             {
-                route = Aneiang.Yarp.Serialization.YarpJsonConfig.DeserializeRoute(config);
+                // Unknown native properties must never disappear silently during a save.
+                var strictOptions = new JsonSerializerOptions(Aneiang.Yarp.Serialization.YarpJsonConfig.Options)
+                {
+                    UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+                };
+                route = config.Deserialize<RouteConfig>(strictOptions);
             }
             catch (Exception parseEx)
             {
@@ -57,6 +62,9 @@ public class RouteConfigController : ConfigControllerBase
 
             if (route == null)
                 return BadRequest(new { code = 400, message = "Route configuration is required" });
+
+            if (!string.IsNullOrEmpty(route.RouteId) && !string.Equals(route.RouteId,routeId,StringComparison.Ordinal))
+                return BadRequest(new { code = 400, message = "请通过单独的重命名操作修改 Route ID。" });
 
             route = route with { RouteId = routeId };
 
@@ -70,7 +78,12 @@ public class RouteConfigController : ConfigControllerBase
 
             await SnapshotLowRiskMutationAsync($"After route '{routeId}' saved via dashboard");
 
-            var result = await DynamicConfig.TryAddRouteConfig(route, "dashboard", "dashboard-user");
+            var expectedRevision = Request.Headers["If-Match"].ToString().Trim('"');
+            var result = string.IsNullOrEmpty(expectedRevision)
+                ? await DynamicConfig.TryAddRouteConfig(route, "dashboard", User.Identity?.Name ?? "dashboard-user")
+                : await DynamicConfig.TrySaveRouteIfCurrent(route, expectedRevision, User.Identity?.Name ?? "dashboard-user");
+
+            if (result.Conflict) return Conflict(new { code = 409, message = result.Message });
 
             if (result.Success) InvalidateQueryCaches();
             return result.Success

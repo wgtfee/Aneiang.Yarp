@@ -50,6 +50,7 @@ public sealed class DesktopSecurityController : ControllerBase
     label{display:block;margin:14px 0 7px;font-size:13px;font-weight:600}input{width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:10px;font-size:16px;outline:none}input:focus{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
     button{display:block;width:100%;margin-top:18px;padding:12px;border:0;border-radius:10px;font-weight:700;cursor:pointer;background:#2563eb;color:#fff}.error{min-height:22px;margin-top:12px;color:#dc2626;font-size:13px}
   </style>
+<link rel="stylesheet" href="/_content/Aneiang.Yarp.Dashboard/styles/console-password.css" />
 </head>
 <body>
   <main class="card">
@@ -63,18 +64,22 @@ public sealed class DesktopSecurityController : ControllerBase
       <button type="submit">登录并打开 WCS</button><div id="error" class="error"></div>
     </form>
   </main>
+<script src="/_content/Aneiang.Yarp.Dashboard/js/console-password.js"></script>
 <script>
 const authorizeUrl={{authorizeJson}};
+let signingIn=false;
 document.getElementById('loginForm').addEventListener('submit',async(event)=>{
-  event.preventDefault();const error=document.getElementById('error');error.textContent='';
+  event.preventDefault(); if(signingIn)return; signingIn=true; const submit=event.currentTarget.querySelector('button[type="submit"]');submit.disabled=true;const error=document.getElementById('error');error.textContent='';
   try{
     try{await fetch('/account/logout',{method:'POST',credentials:'include'});}catch(e){}
     const response=await fetch('/account/login',{method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body:JSON.stringify({
       userName:document.getElementById('userName').value.trim(),password:document.getElementById('password').value,tenant:document.getElementById('tenant').value.trim()||null
     })});
     if(!response.ok){error.textContent='IAM 账号或密码错误，或账号已被禁用。';return;}
+    document.getElementById('password').value='';
+    if(await IamPassword.handleLogin(await response.json())) return;
     window.location.replace(authorizeUrl);
-  }catch(e){error.textContent='无法连接统一身份服务，请检查 Gateway 与 IAM。';}
+  }catch(e){error.textContent='无法连接统一身份服务，请检查 Gateway 与 IAM。';}finally{signingIn=false;submit.disabled=false;}
 });
 </script>
 </body>

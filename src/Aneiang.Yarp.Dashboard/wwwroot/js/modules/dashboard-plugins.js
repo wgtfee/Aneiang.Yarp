@@ -11,19 +11,20 @@
 
         init: function() {
             if (this.initialized) return;
+            this.scope = window.DashboardLifecycle.scope();
             this.setupEvents();
             this.initialized = true;
         },
 
         setupEvents: function() {
             var self = this;
-            document.addEventListener('dashboard:ready', function() {
+            self.scope.on(document, 'dashboard:ready', function() {
                 if (self.autoRefreshInterval) clearInterval(self.autoRefreshInterval);
-                self.autoRefreshInterval = setInterval(function() {
-                    self.load();
+                self.autoRefreshInterval = self.scope.every(function() {
+                    return self.load();
                 }, 30000);
             });
-            document.addEventListener('dashboard:localeChange', function() { self.load(); });
+            self.scope.on(document, 'dashboard:localeChange', function() { self.load(); });
         },
 
         destroy: function() {
@@ -31,26 +32,18 @@
                 clearInterval(this.autoRefreshInterval);
                 this.autoRefreshInterval = null;
             }
+            this.scope?.destroy();
+            this.modal?.dispose();
             this.initialized = false;
         },
 
         load: async function() {
-            try {
-                var container = document.getElementById('plugin-content');
-                if (!container) return;
-
-                window.DashboardDOM.showLoading(container, __('plugin.loading'));
-
-                var data = await window.DashboardApi.getPlugins();
-                this.render(data, container);
-                this.updateRefreshTime();
-            } catch (error) {
-                console.error('[Plugin] Load failed:', error);
-                var container = document.getElementById('plugin-content');
-                if (container) {
-                    container.innerHTML = '<div class="alert alert-danger">' + __('plugin.loadFailed') + '</div>';
-                }
-            }
+            var container = document.getElementById('plugin-content');
+            if (!container) return false;
+            return this.scope.read('load', options => window.DashboardApi.getPlugins(options), data => {
+                this.render(data, container); this.updateRefreshTime();
+                window.DashboardLifecycle.applyCapabilities(container);
+            }, container, () => this.load());
         },
 
         getPluginIcon: function(pluginId) {
@@ -136,7 +129,7 @@
                             '<div class="flex-shrink-0 d-flex flex-column align-items-end gap-2">' +
                                 '<span class="badge bg-light text-dark border">' +
                                     '<i class="bi bi-tag me-1"></i>v' + window.DashboardUtils.escapeHtml(plugin.version || '1.0') + '</span>' +
-                                '<button class="btn btn-sm ' + toggleClass + ' d-flex align-items-center gap-1" onclick="PluginModule.togglePlugin(\'' + window.DashboardUtils.escapeHtml(plugin.pluginId) + '\', ' + !plugin.enabled + ')" title="' + toggleLabel + '">' +
+                                '<button data-gateway-edit class="btn btn-sm ' + toggleClass + ' d-flex align-items-center gap-1" onclick="PluginModule.togglePlugin(\'' + window.DashboardUtils.escapeJsAttribute(plugin.pluginId) + '\', ' + !plugin.enabled + ')" title="' + toggleLabel + '">' +
                                     '<i class="bi ' + toggleIcon + '"></i>' +
                                 '</button>' +
                             '</div>' +
@@ -160,7 +153,7 @@
                     await self.load();
                 } catch (error) {
                     console.error('[Plugin] Toggle failed:', error);
-                    window.DashboardModals.showError(__('plugin.toggleFailed'));
+                    throw error;
                 }
             }, null, { danger: !enable });
         },
@@ -174,7 +167,7 @@
                     await self.load();
                 } catch (error) {
                     console.error('[Plugin] Reset failed:', error);
-                    window.DashboardModals.showError(__('plugin.resetFailed'));
+                    throw error;
                 }
             }, null, { danger: true });
         },

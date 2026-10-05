@@ -51,7 +51,7 @@
     .waf-ctrl { min-height: 31px; display: flex; align-items: center; }
     .waf-desc {
         font-size: 11px;
-        color: #94a3b8;
+        color: #596579;
         line-height: 1.45;
         margin-top: 5px;
     }
@@ -133,7 +133,7 @@
         font-size: 13px;
         border: 2px solid #e2e8f0;
         background: #fff;
-        color: #94a3b8;
+        color: #596579;
         margin-bottom: 6px;
         transition: all .25s;
         position: relative;
@@ -142,7 +142,7 @@
     .waf-flow-dot.hit {
         border-color: #ef4444;
         background: #fef2f2;
-        color: #dc2626;
+        color: #b91c1c;
         box-shadow: 0 0 0 3px rgba(239,68,68,.1);
     }
     .waf-flow-lbl {
@@ -158,7 +158,7 @@
         margin-top: 2px;
         font-variant-numeric: tabular-nums;
     }
-    .waf-flow-cnt.hit { color: #dc2626; font-weight: 600; }
+    .waf-flow-cnt.hit { color: #b91c1c; font-weight: 600; }
     .waf-flow-line {
         flex-shrink: 0;
         width: 28px;
@@ -203,7 +203,7 @@
         padding: 6px 10px;
         font-family: 'Cascadia Code','Fira Code','Consolas',monospace;
         font-size: 11px;
-        color: #dc2626;
+        color: #b91c1c;
         margin-bottom: 10px;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -227,8 +227,8 @@
         font-weight: 500;
         white-space: nowrap;
     }
-    .waf-badge.hit { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; }
-    .waf-badge.clean { background: #f0fdf4; color: #16a34a; border: 1px solid #bbf7d0; }
+    .waf-badge.hit { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+    .waf-badge.clean { background: #f0fdf4; color: #047857; border: 1px solid #bbf7d0; }
 
     /* ── Sub-panel (events) ── */
     .waf-sub {
@@ -262,7 +262,7 @@
     }
     .waf-ev:hover { background: #f1f5f9; }
     .waf-ev + .waf-ev { margin-top: 4px; }
-    .waf-ev .ev-time { color: #94a3b8; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 50px; font-size: 11px; }
+    .waf-ev .ev-time { color: #596579; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 50px; font-size: 11px; }
     .waf-ev .ev-type { min-width: 68px; text-align: center; }
     .waf-ev .ev-ip { color: #374151; font-family: 'Cascadia Code','Fira Code',monospace; font-size: 11px; min-width: 105px; }
     .waf-ev .ev-target { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #64748b; font-size: 11px; }
@@ -308,7 +308,7 @@
     <div class="card-header">
         <span><i class="bi bi-shield-lock me-2" style="color:#ef4444;"></i><span data-i18n="waf.title">WAF 防火墙设置</span></span>
         <div class="card-header-actions">
-            <button class="btn btn-sm btn-primary px-4" onclick="DashboardWafSettings.save()">
+            <button data-gateway-edit class="btn btn-sm btn-primary px-4" onclick="DashboardWafSettings.save()">
                 <i class="bi bi-check-lg"></i> <span data-i18n="waf.save">保存设置</span>
             </button>
         </div>
@@ -384,13 +384,13 @@
                 </div>
                 <div class="waf-row">
                     <div class="waf-cell">
-                        <label class="waf-lbl"><i class="bi bi-shield-check me-1" style="color:#22c55e"></i><span data-i18n="waf.ipWhitelist">IP 白名单</span></label>
+                        <label for="waf-whitelist" class="waf-lbl"><i class="bi bi-shield-check me-1" style="color:#047857"></i><span data-i18n="waf.ipWhitelist">IP 白名单</span></label>
                         <div class="waf-ctrl">
                             <textarea class="form-control form-control-sm" id="waf-whitelist" rows="4" style="font-family:'Cascadia Code','Fira Code',monospace;font-size:12px" data-i18n="waf.ipWhitelist.help" placeholder="每行一个 IP 或 CIDR，如 192.168.1.0/24"></textarea>
                         </div>
                     </div>
                     <div class="waf-cell">
-                        <label class="waf-lbl"><i class="bi bi-slash-circle me-1" style="color:#ef4444"></i><span data-i18n="waf.ipBlacklist">IP 黑名单</span></label>
+                        <label for="waf-blacklist" class="waf-lbl"><i class="bi bi-slash-circle me-1" style="color:#ef4444"></i><span data-i18n="waf.ipBlacklist">IP 黑名单</span></label>
                         <div class="waf-ctrl">
                             <textarea class="form-control form-control-sm" id="waf-blacklist" rows="4" style="font-family:'Cascadia Code','Fira Code',monospace;font-size:12px" data-i18n="waf.ipBlacklist.help" placeholder="每行一个 IP 或 CIDR"></textarea>
                         </div>
@@ -433,17 +433,15 @@ window.DashboardWafSettings = {
         { key:'ip',      icon:'bi-geo-alt',    titleKey:'waf.ipCheck',          descKey:'waf.ipCheck.desc',          exampleKey:'waf.ipCheck.example',          id:'waf-ip-check', dataField:'enableIpCheck',                 eventTypes:['IpBlocked'] }
     ],
 
-    init: async function() {
-        try {
-            var data = await DashboardApi.endpoints.getWafSettings();
-            this._data = data || {};
-            this.render();
-        } catch (e) {
-            console.error('[WafSettings] Load failed:', e);
-            document.getElementById('waf-loading').style.display = 'none';
-            document.getElementById('waf-settings-body').innerHTML = '<div class="alert alert-danger m-3">' + __('waf.loadFailed') + '</div>';
-        }
+    init: function() {
+        this.scope = this.scope || window.DashboardLifecycle.scope();
+        window.DashboardApp.registerModule('waf-settings', this);
+        return this.scope.read('settings', options => DashboardApi.endpoints.getWafSettings(options), data => {
+            if (typeof data.enabled !== 'boolean') throw new Error(__('api.emptyResponse'));
+            this._data = data; this.render(); window.DashboardLifecycle.applyCapabilities();
+        }, document.getElementById('waf-settings-body'), () => this.init()).finally(() => document.getElementById('waf-loading').style.display = 'none');
     },
+    destroy: function() { this.scope?.destroy(); this.scope = null; },
 
     render: function() {
         document.getElementById('waf-loading').style.display = 'none';
@@ -469,7 +467,7 @@ window.DashboardWafSettings = {
                 '<div class="waf-sw">' +
                     '<span class="waf-sw-txt" style="color:rgba(255,255,255,.7);font-size:11px;">' + (enabled ? 'ON' : 'OFF') + '</span>' +
                     '<div class="form-check form-switch mb-0">' +
-                        '<input class="form-check-input" type="checkbox" id="waf-enabled" ' + (enabled ? 'checked' : '') + ' style="width:3em;height:1.5em;cursor:pointer;">' +
+                        '<input class="form-check-input" type="checkbox" data-gateway-edit aria-label="' + __('waf.globalSwitch') + '" id="waf-enabled" ' + (enabled ? 'checked' : '') + ' style="width:3em;height:1.5em;cursor:pointer;">' +
                     '</div>' +
                 '</div>' +
             '</div>';
@@ -510,7 +508,7 @@ window.DashboardWafSettings = {
             var d = this._data || {};
             var checked = d[r.dataField] !== false;
             var color = this._ruleColors[r.key] || '#cbd5e1';
-            var onTxt = checked ? '<span style="font-size:10px;color:#16a34a;font-weight:600;">ON</span>' : '<span style="font-size:10px;color:#94a3b8;font-weight:600;">OFF</span>';
+            var onTxt = checked ? '<span style="font-size:10px;color:#047857;font-weight:600;">ON</span>' : '<span style="font-size:10px;color:#596579;font-weight:600;">OFF</span>';
             html +=
                 '<div class="col-md-6 col-lg-3">' +
                     '<div class="waf-rule" style="border-left-color:' + color + '">' +
@@ -519,12 +517,12 @@ window.DashboardWafSettings = {
                         '</div>' +
                         '<div class="waf-rule-desc">' + __('' + r.descKey) + '</div>' +
                         '<div class="waf-rule-code" title="' + __('' + r.exampleKey) + '">' +
-                            '<i class="bi bi-lightning-fill" style="color:#f59e0b;font-size:10px;margin-right:4px;"></i>' + __('' + r.exampleKey) +
+                            '<i class="bi bi-lightning-fill" style="color:#b45309;font-size:10px;margin-right:4px;"></i>' + __('' + r.exampleKey) +
                         '</div>' +
                         '<div class="waf-rule-foot">' +
                             '<div class="waf-sw">' +
                                 '<div class="form-check form-switch mb-0">' +
-                                    '<input class="form-check-input" type="checkbox" id="' + r.id + '" ' + (checked ? 'checked' : '') + ' style="width:36px;height:18px;cursor:pointer;margin:0;">' +
+                                    '<input class="form-check-input" type="checkbox" data-gateway-edit aria-label="' + __(r.titleKey) + '" id="' + r.id + '" ' + (checked ? 'checked' : '') + ' style="width:36px;height:18px;cursor:pointer;margin:0;">' +
                                 '</div>' +
                                 onTxt +
                             '</div>' +
@@ -556,13 +554,15 @@ window.DashboardWafSettings = {
     },
 
     save: async function() {
+        if (this._saving || !this._data || window.__dashboard?.canEdit === false) return;
+        for (const input of document.querySelectorAll('#waf-content input[type=number]')) { if (!input.reportValidity()) return; }
         var mbVal = parseInt(document.getElementById('waf-max-body').value) || 10;
         var data = {
             enabled: document.getElementById('waf-enabled').checked,
             enableIpCheck: document.getElementById('waf-ip-check').checked,
             ipWhitelist: this._textToList(document.getElementById('waf-whitelist').value),
             ipBlacklist: this._textToList(document.getElementById('waf-blacklist').value),
-            enableRequestSizeValidation: true,
+            enableRequestSizeValidation: this._data.enableRequestSizeValidation,
             maxRequestBodySize: mbVal * 1024 * 1024,
             maxHeaderCount: parseInt(document.getElementById('waf-max-headers').value) || 64,
             maxHeaderSize: parseInt(document.getElementById('waf-max-header-size').value) || 8192,
@@ -571,6 +571,9 @@ window.DashboardWafSettings = {
             enablePathTraversalDetection: document.getElementById('waf-path').checked
         };
 
+        this._saving = true;
+        const controls = [...document.querySelectorAll('#waf-content input, #waf-content textarea')].map(element => ({element, disabled: element.disabled}));
+        controls.forEach(item => item.element.disabled = true);
         var btn = document.querySelector('[onclick="DashboardWafSettings.save()"]');
         if (btn) { btn.disabled = true; var sp = btn.querySelector('span'); if (sp) sp.textContent = __('waf.saving'); }
 
@@ -582,7 +585,10 @@ window.DashboardWafSettings = {
             console.error('[WafSettings] Save failed:', e);
             if (window.DashboardModals) DashboardModals.showError(__('waf.saveFailed'));
         } finally {
-            if (btn) { btn.disabled = false; var sp = btn.querySelector('span'); if (sp) sp.textContent = __('waf.save'); }
+            this._saving = false;
+            controls.forEach(item => item.element.disabled = item.disabled);
+            DashboardLifecycle.applyCapabilities();
+            if (btn) { btn.disabled = window.__dashboard?.canEdit === false; var sp = btn.querySelector('span'); if (sp) sp.textContent = __('waf.save'); }
         }
     },
 

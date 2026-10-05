@@ -26,6 +26,7 @@ public class DashboardPagesController : Controller
     // Cached option values
     private readonly bool _enableProxyLogging;
     private readonly string _defaultLocale;
+    private readonly string? _externalLoginUrl;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DashboardPagesController"/> class.
@@ -47,6 +48,7 @@ public class DashboardPagesController : Controller
         var opt = dashboardOptions.Value;
         _enableProxyLogging = opt.EnableProxyLogging;
         _defaultLocale = opt.Locale;
+        _externalLoginUrl = opt.ExternalLoginUrl;
     }
 
     /// <summary>
@@ -55,6 +57,8 @@ public class DashboardPagesController : Controller
     private void SetCommonViewBag(string? currentPage = null)
     {
         ViewBag.DashboardRoutePrefix = RoutePrefix;
+        ViewBag.ExternalLoginUrl = _externalLoginUrl;
+        ViewBag.GatewayCanEdit = HttpContext.Items["Gateway.CanEdit"] is not false;
         ViewBag.EnableProxyLogging = _enableProxyLogging;
         ViewBag.Locale = ResolveLocale();
         ViewBag.AllI18nJson = DashboardI18n.AllAsJson(ViewBag.Locale);
@@ -83,6 +87,9 @@ public class DashboardPagesController : Controller
 
     [HttpGet("routes")]
     public IActionResult Routes() { SetCommonViewBag("routes"); return View(); }
+
+    [HttpGet("components")]
+    public IActionResult Components() { SetCommonViewBag("components"); return View(); }
 
     [HttpGet("stats")]
     public IActionResult Stats() { SetCommonViewBag("stats"); return View(); }

@@ -12,7 +12,7 @@
                 <div style="position:relative;display:inline-block;">
                     <canvas id="health-gauge" width="140" height="140"></canvas>
                     <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);text-align:center;">
-                        <div style="font-size:32px;font-weight:700;color:#22c55e;" id="health-score">-</div>
+                        <div style="font-size:32px;font-weight:700;color:#047857;" id="health-score">-</div>
                         <div style="font-size:12px;color:#64748b;" data-i18n="health.score">健康度</div>
                     </div>
                 </div>
@@ -30,7 +30,7 @@
             <div class="card-body">
                 <div class="row g-3">
                     <div class="col-md-3 col-6 text-center">
-                        <div style="font-size:28px;font-weight:700;color:#22c55e;" id="summary-healthy">-</div>
+                        <div style="font-size:28px;font-weight:700;color:#047857;" id="summary-healthy">-</div>
                         <div style="font-size:13px;color:#64748b;"><i class="bi bi-check-circle-fill text-success me-1"></i><span data-i18n="health.healthy">健康</span></div>
                     </div>
                     <div class="col-md-3 col-6 text-center">
@@ -38,7 +38,7 @@
                         <div style="font-size:13px;color:#64748b;"><i class="bi bi-x-circle-fill text-danger me-1"></i><span data-i18n="health.unhealthy">异常</span></div>
                     </div>
                     <div class="col-md-3 col-6 text-center">
-                        <div style="font-size:28px;font-weight:700;color:#f59e0b;" id="summary-unknown">-</div>
+                        <div style="font-size:28px;font-weight:700;color:#b45309;" id="summary-unknown">-</div>
                         <div style="font-size:13px;color:#64748b;"><i class="bi bi-question-circle-fill text-warning me-1"></i><span data-i18n="health.unknown">未知</span></div>
                     </div>
                     <div class="col-md-3 col-6 text-center">
@@ -85,7 +85,7 @@
 <!-- Health Check panel -->
 <div id="health-panel" class="card-panel mb-4">
     <div class="card-header">
-        <span><i class="bi bi-heart-pulse me-2" style="color:#22c55e;"></i><span data-i18n="health.title">健康检查详情</span></span>
+        <span><i class="bi bi-heart-pulse me-2" style="color:#047857;"></i><span data-i18n="health.title">健康检查详情</span></span>
         <div class="d-flex align-items-center" style="gap:12px;white-space:nowrap;">
             <div class="form-check form-switch">
                 <input class="form-check-input" type="checkbox" id="show-unhealthy-only" onchange="HealthCheckModule.toggleFilter()">

@@ -14,7 +14,7 @@
                     <button class="btn btn-sm btn-primary" data-policy-tab="route" data-i18n="policy.routePolicy">路由策略</button>
                     <button class="btn btn-sm btn-outline-secondary" data-policy-tab="cluster" data-i18n="policy.clusterPolicy">集群策略</button>
                 </div>
-                <button class="btn btn-sm btn-success" onclick="PolicyModule.openCreateModal()" title="" data-i18n-title="policy.add">
+                <button data-gateway-edit class="btn btn-sm btn-success" onclick="PolicyModule.openCreateModal()" title="" data-i18n-title="policy.add">
                     <i class="bi bi-plus"></i> <span data-i18n="policy.add">新增策略</span>
                 </button>
                 <button class="btn btn-sm btn-outline-secondary btn-icon-only" onclick="PolicyModule.load()" title="" data-i18n-title="index.btn.refresh">
@@ -43,7 +43,7 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal" data-i18n="policy.cancel">取消</button>
-                <button type="button" class="btn btn-primary" onclick="PolicyModule.save()" id="policySaveBtn">
+                <button data-gateway-edit type="button" class="btn btn-primary" onclick="PolicyModule.save()" id="policySaveBtn">
                     <span data-i18n="policy.create">创建策略</span>
                 </button>
             </div>

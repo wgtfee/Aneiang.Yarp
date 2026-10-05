@@ -18,26 +18,19 @@
 
         init: async function() {
             if (this.initialized) return;
+            this.scope = DashboardLifecycle.scope();
             this.setupEvents();
             this.initialized = true;
         },
 
+        destroy: function() { this.scope?.destroy(); this.scope = null; this.initialized = false; },
         loadHistory: async function() {
-            const container = this.el('history-content');
-            try {
-                if (!container) return;
-                container.innerHTML = this.renderLoading();
-
-                const data = await window.DashboardApi.endpoints.getHistory();
-                this.entries = Array.isArray(data) ? data.map((entry, index) => this.normalizeEntry(entry, index)) : [];
-                this.applyFilters();
-                this.renderStats();
-                this.renderHistory();
-                this.selectInitialEntry();
-            } catch (error) {
-                console.error('[History] Load failed:', error);
-                if (container) container.innerHTML = this.renderError(error);
-            }
+            await this.init();
+            return this.scope.read('history', options => DashboardApi.endpoints.getHistory(options), data => {
+                if (!Array.isArray(data)) throw new Error(__('api.invalidData'));
+                this.entries = data.map((entry, index) => this.normalizeEntry(entry, index));
+                this.applyFilters(); this.renderStats(); this.renderHistory(); this.selectInitialEntry();
+            }, this.el('history-content'), () => this.loadHistory());
         },
 
         normalizeEntry: function(entry, index) {
@@ -210,28 +203,22 @@
 
         rollback: async function(versionId) {
             const entry = this.entries.find(e => e.versionId === versionId);
+            if (!entry) return;
             const label = entry ? `${entry.shortId} - ${entry.description || ''}` : versionId;
             window.DashboardModals.showConfirm(__('history.rollbackConfirm').replace('{id}', label), async function() {
                 try {
                     await window.DashboardApi.endpoints.rollbackConfig(entry.versionId);
                     window.DashboardModals.showSuccess(__('history.rollbackSuccess'));
-                    setTimeout(() => HistoryModule.loadHistory(), 500);
-                } catch (e) { window.DashboardModals.showError(__('history.rollbackFailed')); }
+                    await HistoryModule.loadHistory();
+                } catch (e) { throw e; }
             }, null, { danger: true, confirmText: __('history.rollback') });
         },
 
-        createSnapshot: async function() {
-            const description = prompt(__('history.snapshotPrompt'), __('history.snapshotPrompt') + ': ' + new Date().toLocaleString());
-            if (description === null) return;
-
-            try {
-                await window.DashboardApi.endpoints.createSnapshot(description || 'Manual snapshot');
-                this.toast(__('history.snapshotCreated'), 'success');
-                this.loadHistory();
-            } catch (error) {
-                console.error('[History] Snapshot failed:', error);
-                this.toast(__('history.snapshotFailed') + ': ' + (error.message || ''), 'error');
-            }
+        createSnapshot: function() {
+            window.DashboardModals.showFormModal({title:__('history.snapshotPrompt'),size:'sm',fields:[{name:'description',label:__('history.snapshotPrompt'),value:__('history.snapshotPrompt')+': '+new Date().toLocaleString()}],onSave:async values=>{
+                await window.DashboardApi.endpoints.createSnapshot(values.description.trim()||'Manual snapshot');
+                this.toast(__('history.snapshotCreated'),'success');await this.loadHistory();
+            }});
         },
 
         clearHistory: async function() {
@@ -244,8 +231,8 @@
                 try {
                     await window.DashboardApi.endpoints.clearConfigHistory();
                     window.DashboardModals.showSuccess(__('history.clearAllSuccess'));
-                    setTimeout(() => HistoryModule.loadHistory(), 500);
-                } catch (e) { window.DashboardModals.showError(__('history.clearAllFailed')); }
+                    await HistoryModule.loadHistory();
+                } catch (e) { throw e; }
             }, null, { danger: true });
         },
 
@@ -278,9 +265,9 @@
         },
 
         setupEvents: function() {
-            document.addEventListener('dashboard:shortcut:refresh', () => this.loadHistory());
+            this.scope.on(document, 'dashboard:shortcut:refresh', () => this.loadHistory());
 
-            document.addEventListener('click', (event) => {
+            this.scope.on(document, 'click', (event) => {
                 const target = event.target.closest('[data-action]');
                 if (!target) return;
                 const action = target.getAttribute('data-action');
@@ -297,16 +284,16 @@
             this.bindInput('history-sort', value => { this.filters.sort = value || 'desc'; this.refreshView(); });
 
             const refresh = this.el('history-refresh');
-            if (refresh) refresh.addEventListener('click', () => this.loadHistory());
+            if (refresh) this.scope.on(refresh, 'click', () => this.loadHistory());
 
             const create = this.el('history-create-snapshot');
-            if (create) create.addEventListener('click', () => this.createSnapshot());
+            if (create) this.scope.on(create, 'click', () => this.createSnapshot());
 
             const clearAll = this.el('history-clear-all');
-            if (clearAll) clearAll.addEventListener('click', () => this.clearHistory());
+            if (clearAll) this.scope.on(clearAll, 'click', () => this.clearHistory());
 
             const clear = this.el('history-clear-filter');
-            if (clear) clear.addEventListener('click', () => {
+            if (clear) this.scope.on(clear, 'click', () => {
                 this.filters = { query: '', type: '', sort: 'desc' };
                 this.setValue('history-search', '');
                 this.setValue('history-type-filter', '');
@@ -325,7 +312,7 @@
             const el = this.el(id);
             if (!el) return;
             const eventName = el.tagName === 'SELECT' ? 'change' : 'input';
-            el.addEventListener(eventName, () => handler(el.value));
+            this.scope.on(el, eventName, () => handler(el.value));
         },
 
         renderLoading: function() {

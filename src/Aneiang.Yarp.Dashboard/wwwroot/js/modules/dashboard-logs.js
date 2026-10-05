@@ -50,6 +50,7 @@
         init: async function() {
             if (this.initialized) return;
 
+            this.scope = window.DashboardLifecycle.scope();
             this.initVirtualScroll();
             this.setupEvents();
 
@@ -58,6 +59,7 @@
 
         destroy: function() {
             this.stopPolling();
+            this.scope?.destroy(); this.detailCache.clear(); this.domPool = [];
             this.initialized = false;
         },
 
@@ -98,18 +100,15 @@
             }
         },
 
-        checkPersistenceStatus: async function() {
-            try {
-                const stats = await window.DashboardApi.endpoints.getLogStats();
-                this.historySearch.persistenceEnabled = stats.persistenceEnabled;
-                if (!stats.persistenceEnabled) {
-                    this.showPersistenceOffBanner();
-                }
-            } catch (e) {
-                console.error('[Logs] Failed to check persistence status:', e);
-                this.historySearch.persistenceEnabled = false;
-                this.showPersistenceOffBanner();
-            }
+        checkPersistenceStatus: function() {
+            return this.scope.read('persistence', options => window.DashboardApi.endpoints.getLogStats(options), data => {
+                if (typeof data.persistenceEnabled !== 'boolean') throw new Error(__('api.emptyResponse'));
+                this.historySearch.persistenceEnabled = data.persistenceEnabled;
+                if (!data.persistenceEnabled) this.showPersistenceOffBanner();
+            }, window.DashboardDOM.safe('#log-history-entries'), async () => {
+                await this.checkPersistenceStatus();
+                if (this.historySearch.persistenceEnabled) await this.searchHistory();
+            });
         },
 
         showPersistenceOffBanner: function() {
@@ -131,34 +130,18 @@
         // ── History search ──
 
         searchHistory: async function() {
-            if (!this.historySearch.persistenceEnabled) {
-                this.showPersistenceOffBanner();
-                return;
-            }
-
+            if (this.historySearch.persistenceEnabled === null) await this.checkPersistenceStatus();
+            if (this.historySearch.persistenceEnabled === false) { this.showPersistenceOffBanner(); return false; }
+            if (this.historySearch.persistenceEnabled === null) return false;
             const container = window.DashboardDOM.safe('#log-history-entries');
-            if (!container) return;
-
-            window.DashboardDOM.showLoading(container, __('index.log.loading'));
-
-            // Gather search parameters
+            if (!container) return false;
             const params = this.buildHistorySearchParams();
-
-            try {
-                const result = await window.DashboardApi.endpoints.getLogHistory(params);
-                this.historySearch.items = result.items || [];
-                this.historySearch.totalCount = result.totalCount || 0;
-                this.historySearch.page = result.page || params.page;
-                this.historySearch.pageSize = result.pageSize || params.pageSize;
-                this.historySearch.hasMore = result.hasMore || false;
-                this.historySearch.pairedCount = 0;
-
-                this.renderHistoryItems();
-                this.renderHistoryPagination();
-            } catch (error) {
-                console.error('[Logs] History search failed:', error);
-                window.DashboardDOM.showError(container, __('index.log.searchFailed'));
-            }
+            return this.scope.read('history', options => window.DashboardApi.endpoints.getLogHistory(params, options), data => {
+                this.historySearch.items = data.items || []; this.historySearch.totalCount = data.totalCount || 0;
+                this.historySearch.page = data.page || params.page; this.historySearch.pageSize = data.pageSize || params.pageSize;
+                this.historySearch.hasMore = data.hasMore || false; this.historySearch.pairedCount = 0;
+                this.renderHistoryItems(); this.renderHistoryPagination();
+            }, container, () => this.searchHistory());
         },
 
         buildHistorySearchParams: function() {
@@ -833,10 +816,10 @@
 
             // Setup scroll handler with RAF throttling
             let ticking = false;
-            scrollEl.addEventListener('scroll', () => {
+            this.scope.on(scrollEl, 'scroll', () => {
                 this.virtualScroll.scrollTop = scrollEl.scrollTop;
                 if (!ticking) {
-                    requestAnimationFrame(() => {
+                    this.scope.frame(() => {
                         this.updateVisibleRange();
                         ticking = false;
                     });
@@ -845,7 +828,7 @@
             }, { passive: true });
 
             // Handle window resize
-            window.addEventListener('resize', this.debounce(() => {
+            this.scope.on(window, 'resize', this.debounce(() => {
                 this.virtualScroll.containerHeight = scrollEl.clientHeight;
                 this.virtualScroll.visibleCount = Math.ceil(
                     this.virtualScroll.containerHeight / this.virtualScroll.itemHeight
@@ -856,37 +839,22 @@
 
         debounce: function(fn, delay) {
             let timeout;
+            const scope = this.scope;
             return function(...args) {
                 clearTimeout(timeout);
-                timeout = setTimeout(() => fn.apply(this, args), delay);
+                timeout = scope.later(() => fn.apply(this, args), delay);
             };
         },
 
-        loadLogs: async function() {
-            try {
-                const container = window.DashboardDOM.safe('#log-entries');
-                if (!container) return;
-
-                const state = window.DashboardState;
-                const maxCount = state.get('filters.logs.maxCount') || 100;
-
-                window.DashboardDOM.showLoading(container, __('index.log.loading'));
-
-                const result = await window.DashboardApi.endpoints.getLogs(maxCount);
-
-                state.set('data.logs', result.entries || []);
-                state.set('data.logMeta', { evictedCount: result.evictedCount || 0, bufferSize: result.bufferSize || 0, bufferCapacity: result.bufferCapacity || 0 });
-
-                // Render logs with virtual scrolling
+        loadLogs: function() {
+            const container = window.DashboardDOM.safe('#log-entries');
+            if (!container) return Promise.resolve(false);
+            const state = window.DashboardState, maxCount = state.get('filters.logs.maxCount') || 100;
+            return this.scope.read('realtime', options => window.DashboardApi.endpoints.getLogs(maxCount, options), data => {
+                state.set('data.logs', data.entries || []);
+                state.set('data.logMeta', { evictedCount: data.evictedCount || 0, bufferSize: data.bufferSize || 0, bufferCapacity: data.bufferCapacity || 0 });
                 this.renderLogs();
-
-            } catch (error) {
-                console.error('[Logs] Load failed:', error);
-                const container = window.DashboardDOM.safe('#log-entries');
-                if (container) {
-                    window.DashboardDOM.showError(container, __('index.log.loadFailed'));
-                }
-            }
+            }, container, () => this.loadLogs());
         },
 
         renderLogs: function() {
@@ -925,7 +893,7 @@
 
             // Auto-scroll if polling (only if at top)
             if (state.get('filters.logs.autoRefresh') && scrollEl && scrollEl.scrollTop < 50) {
-                requestAnimationFrame(() => {
+                this.scope.frame(() => {
                     scrollEl.scrollTop = 0;
                     this.virtualScroll.scrollTop = 0;
                     this.updateVisibleRange();
@@ -1083,7 +1051,7 @@
                             </div>
                         </div>
                         <div class="col-auto">
-                            <select class="form-select form-select-sm" id="log-count-select" style="width:75px;">
+                            <select class="form-select form-select-sm" id="log-count-select" aria-label="${__('a11y.logCount')}" style="width:75px;">
                                 <option value="50">50</option>
                                 <option value="100" selected>100</option>
                                 <option value="200">200</option>
@@ -1094,7 +1062,7 @@
                             </select>
                         </div>
                         <div class="col-auto">
-                            <select class="form-select form-select-sm" id="log-status-select" style="width:100px;">
+                            <select class="form-select form-select-sm" id="log-status-select" aria-label="${__('a11y.statusFilter')}" style="width:100px;">
                                 <option value="all">${__('index.log.status.all')}</option>
                                 <option value="success">${__('index.log.status.success')}</option>
                                 <option value="error">${__('index.log.status.error')}</option>
@@ -1108,7 +1076,7 @@
                                 <button class="btn btn-sm btn-outline-secondary" onclick="LogsModule.loadLogs()" title="${__('index.btn.refresh')}">
                                     <i class="bi bi-arrow-clockwise"></i>
                                 </button>
-                                <button class="btn btn-sm btn-outline-danger" onclick="LogsModule.clearLogs()" title="${__('index.log.clear')}">
+                                <button data-gateway-edit class="btn btn-sm btn-outline-danger" onclick="LogsModule.clearLogs()" title="${__('index.log.clear')}">
                                     <i class="bi bi-trash"></i>
                                 </button>
                             </div>
@@ -1346,7 +1314,8 @@
             // Copy button
             const copyBtn = window.DashboardDOM.create('button', {
                 className: 'btn btn-sm btn-link p-0',
-                innerHTML: '<i class="bi bi-clipboard" style="color:#94a3b8"></i>',
+                innerHTML: '<i class="bi bi-clipboard" style="color:#596579"></i>',
+                attributes: { 'aria-label': __('index.copy') },
                 style: { marginLeft: '4px', opacity: '0.6', transition: 'all 0.2s ease' },
                 events: {
                     click: (e) => {
@@ -1564,7 +1533,8 @@
             // Copy button (small icon button)
             const copyBtn = window.DashboardDOM.create('button', {
                 className: 'btn btn-sm btn-link p-0',
-                innerHTML: '<i class="bi bi-clipboard" style="color:#94a3b8"></i>',
+                innerHTML: '<i class="bi bi-clipboard" style="color:#596579"></i>',
+                attributes: { 'aria-label': __('index.copy') },
                 style: { marginLeft: '8px', opacity: '0.6', transition: 'all 0.2s ease' },
                 events: {
                     click: (e) => {
@@ -1954,7 +1924,7 @@
             this.loadLogs();
 
             const interval = state.get('filters.logs.refreshInterval') || 5000;
-            this.pollTimer = setInterval(() => this.loadLogs(), interval);
+            this.pollTimer = this.scope.every(() => this.loadLogs(), interval);
         },
 
         stopPolling: function() {
@@ -1987,36 +1957,18 @@
             }
         },
 
-        clearLogs: async function() {
+        clearLogs: function() {
+            const self = this;
             window.DashboardModals.showConfirm(__('index.log.clearConfirm'), async function() {
-                try {
-                    window.DashboardState.set('data.logs', []);
-                    window.DashboardState.set('data.logMeta', {});
-                    self.renderLogs();
-                    window.DashboardModals.showSuccess(__('index.log.cleared'));
-                } catch (e) { window.DashboardModals.showError(__('index.log.clearFailed')); }
-            }, null, { danger: true });
-
-            try {
                 await window.DashboardApi.endpoints.clearLogs();
-                window.DashboardState.set('data.logs', []);
-                this.renderLogs();
-                
-                // Show success message
-                if (window.DashboardModals) {
-                    window.DashboardModals.showSuccess(__('index.log.cleared'));
-                }
-            } catch (error) {
-                console.error('[Logs] Clear failed:', error);
-                if (window.DashboardModals) {
-                    window.DashboardModals.showError(__('index.log.clearFailed'));
-                }
-            }
+                window.DashboardState.set('data.logs', []); window.DashboardState.set('data.logMeta', {});
+                self.renderLogs(); window.DashboardModals.showSuccess(__('index.log.cleared'));
+            }, null, { danger: true });
         },
 
         setupEvents: function() {
             // Refresh shortcut
-            document.addEventListener('dashboard:shortcut:refresh', async () => {
+            this.scope.on(document, 'dashboard:shortcut:refresh', async () => {
                 if (this.activeTab === 'realtime') {
                     await this.loadLogs();
                 } else {
@@ -2026,7 +1978,7 @@
             });
 
             // Locale change
-            document.addEventListener('dashboard:localeChange', () => {
+            this.scope.on(document, 'dashboard:localeChange', () => {
                 if (this.activeTab === 'realtime') {
                     this.renderLogs();
                 } else {
@@ -2036,12 +1988,12 @@
             });
 
             // Page Visibility API - pause polling when tab is hidden to save resources
-            document.addEventListener('visibilitychange', () => {
+            this.scope.on(document, 'visibilitychange', () => {
                 if (document.hidden) {
                     // Page is hidden - pause polling if active
                     if (this.pollTimer) {
-                        this.wasPollingBeforeHidden = true;
                         this.stopPolling();
+                        this.wasPollingBeforeHidden = true;
                     }
                 } else {
                     // Page is visible again - resume polling if it was active

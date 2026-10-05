@@ -127,7 +127,7 @@
                             var msg = __('loading.networkIssueDetail');
                             window.DashboardModals.showInfo
                                 ? window.DashboardModals.showInfo(msg)
-                                : alert(msg);
+                                : console.warn(msg);
                         }
                     });
                 }
@@ -171,12 +171,11 @@
         activeRequests++;
         updateBadge();
         clearTimeout(hideTimer);
-        clearTimeout(showTimer);
-        if (activeRequests === 1) {
-            showTimer = setTimeout(show, THRESHOLD_MS);
-        } else {
-            // Already shown or about to show
-            show();
+        // Concurrent fast requests share the delay; the second request must not
+        // force an immediate spinner or restart the existing delay.
+        if (activeRequests === 1 && !isVisible) {
+            clearTimeout(showTimer);
+            showTimer = setTimeout(function() { if (activeRequests > 0) show(); }, THRESHOLD_MS);
         }
     };
 
@@ -340,7 +339,7 @@
             tableProgressEls.set(container, el);
         }
         // Trigger transition
-        requestAnimationFrame(function() { el.style.opacity = '1'; });
+        requestAnimationFrame(function() { if (tableProgressEls.get(container) === el) el.style.opacity = '1'; });
     };
     // #endregion
 

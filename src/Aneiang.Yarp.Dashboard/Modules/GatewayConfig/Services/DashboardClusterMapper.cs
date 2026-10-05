@@ -62,6 +62,7 @@ internal static class DashboardClusterMapper
 
         return new DashboardClusterResponse
         {
+            NativeConfig = System.Text.Json.JsonSerializer.SerializeToElement(cluster, Aneiang.Yarp.Serialization.YarpJsonConfig.Options),
             ClusterId = cluster.ClusterId,
             ClusterUid = dynamicCluster?.ClusterUid,
             ClusterKey = cluster.ClusterId ?? string.Empty,

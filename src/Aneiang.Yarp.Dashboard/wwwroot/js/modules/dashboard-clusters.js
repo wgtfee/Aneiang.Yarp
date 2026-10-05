@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Dashboard Clusters Module - Cluster management and monitoring
  */
 (function() {
@@ -121,7 +121,7 @@
                             </div>
                         </div>
                         <div class="col-auto">
-                            <select class="form-select form-select-sm" id="cluster-health-select" style="width:100px;">
+                            <select class="form-select form-select-sm" id="cluster-health-select" aria-label="${__('a11y.healthFilter')}" style="width:100px;">
                                 <option value="all">${__('index.cluster.health.all')} (${healthCounts.all})</option>
                                 <option value="Healthy">${__('index.cluster.health.healthy')} (${healthCounts.Healthy})</option>
                                 <option value="Unknown">${__('index.cluster.health.unknown')} (${healthCounts.Unknown})</option>
@@ -129,7 +129,7 @@
                             </select>
                         </div>
                         <div class="col-auto">
-                            <select class="form-select form-select-sm" id="cluster-source-select" style="width:110px;">
+                            <select class="form-select form-select-sm" id="cluster-source-select" aria-label="${__('index.source.filter')}" style="width:110px;">
                                 <option value="all">${__('index.source.all')} (${sourceCounts.all})</option>
                                 <option value="config">${__('index.source.config')} (${sourceCounts.config})</option>
                                 <option value="dynamic">${__('index.source.dynamic')} (${sourceCounts.dynamic})</option>
@@ -297,7 +297,7 @@
                 container.innerHTML = '<div style="text-align:center;padding:48px 0;">' +
                     '<i class="bi bi-hdd-rack" style="font-size:2.5rem;opacity:0.4;color:#64748b;display:block;margin-bottom:12px;"></i>' +
                     '<div style="font-size:14px;color:#64748b;">' + __('index.cluster.empty') + '</div>' +
-                    '<div style="font-size:12px;color:#94a3b8;margin-top:6px;">' + __('index.cluster.emptyHelp') + '</div></div>';
+                    '<div style="font-size:12px;color:#596579;margin-top:6px;">' + __('index.cluster.emptyHelp') + '</div></div>';
                 return;
             }
 
@@ -311,7 +311,7 @@
 
                 var borderColor = overallHealth === 'healthy' ? '#22c55e' : overallHealth === 'unhealthy' ? '#ef4444' : '#94a3b8';
                 var healthIcon = overallHealth === 'healthy' ? 'bi-heart-pulse-fill' : overallHealth === 'unhealthy' ? 'bi-heart-pulse-fill' : 'bi-heart-pulse';
-                var healthColor = overallHealth === 'healthy' ? '#22c55e' : overallHealth === 'unhealthy' ? '#ef4444' : '#94a3b8';
+                var healthColor = overallHealth === 'healthy' ? '#047857' : overallHealth === 'unhealthy' ? '#b91c1c' : '#596579';
                 var healthLabel = overallHealth === 'healthy' ? __('index.cluster.health.healthy') : overallHealth === 'unhealthy' ? __('index.cluster.health.unhealthy') : __('index.cluster.health.unknown');
 
                 html += '<div style="border:1px solid var(--border-color);border-left:4px solid ' + borderColor +
@@ -328,7 +328,7 @@
                 html += '<div style="min-width:0;flex:1;">';
                 html += '<div style="font-weight:600;font-size:14px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="' + (window.DashboardUtils ? DashboardUtils.escapeHtml(cluster.clusterId) : cluster.clusterId) + '">' + (window.DashboardUtils ? DashboardUtils.escapeHtml(cluster.displayName || cluster.clusterKey || cluster.clusterId) : (cluster.displayName || cluster.clusterKey || cluster.clusterId)) + '</div>';
                 if (cluster.displayName || cluster.clusterUid || cluster.clusterKey) {
-                    html += '<div style="font-size:11px;color:#94a3b8;margin-top:2px;display:flex;gap:6px;flex-wrap:wrap;">';
+                    html += '<div style="font-size:11px;color:#596579;margin-top:2px;display:flex;gap:6px;flex-wrap:wrap;">';
                     if (cluster.clusterUid) {
                         html += '<span title="UID"><i class="bi bi-fingerprint me-1"></i>' + (window.DashboardUtils ? DashboardUtils.escapeHtml(cluster.clusterUid) : cluster.clusterUid) + '</span>';
                     }
@@ -353,14 +353,14 @@
                 // Destinations
                 html += '<div style="padding:12px 16px;">';
                 if (destinations.length === 0) {
-                    html += '<div style="text-align:center;padding:16px 0;color:#94a3b8;font-size:13px;"><i class="bi bi-inbox me-1"></i>' + __('index.cluster.noDestinations') + '</div>';
+                    html += '<div style="text-align:center;padding:16px 0;color:#596579;font-size:13px;"><i class="bi bi-inbox me-1"></i>' + __('index.cluster.noDestinations') + '</div>';
                 } else {
                     html += '<div style="display:flex;flex-direction:column;gap:8px;">';
                     destinations.forEach(function(dest) {
                         var ah = dest.activeHealth || 'Unknown';
                         var ph = dest.passiveHealth || 'Unknown';
-                        var ahColor = ah === 'Healthy' ? '#22c55e' : ah === 'Unhealthy' ? '#ef4444' : '#94a3b8';
-                        var phColor = ph === 'Healthy' ? '#22c55e' : ph === 'Unhealthy' ? '#ef4444' : '#94a3b8';
+                        var ahColor = ah === 'Healthy' ? '#047857' : ah === 'Unhealthy' ? '#b91c1c' : '#596579';
+                        var phColor = ph === 'Healthy' ? '#047857' : ph === 'Unhealthy' ? '#b91c1c' : '#596579';
 
                         html += '<div style="background:var(--bg-secondary,#f8fafc);border:1px solid var(--border-color);border-radius:8px;padding:10px 12px;">';
                         html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">';
@@ -490,14 +490,14 @@
             var tdHealth = window.DashboardDOM.create('td', {
                 style: { width: '90px', verticalAlign: 'middle' }
             });
-            var healthColors = { 'Healthy': '#22c55e', 'Unhealthy': '#ef4444', 'Unknown': '#94a3b8' };
+            var healthColors = { 'Healthy': '#047857', 'Unhealthy': '#b91c1c', 'Unknown': '#596579' };
             var healthLabels = {
                 'Healthy': __('index.cluster.health.healthy'),
                 'Unhealthy': __('index.cluster.health.unhealthy'),
                 'Unknown': __('index.cluster.health.unknown')
             };
             var healthDiv = document.createElement('div');
-            healthDiv.style.cssText = 'display:flex;align-items:center;gap:5px;font-size:13px;color:' + (healthColors[overallHealth] || '#94a3b8') + ';';
+            healthDiv.style.cssText = 'display:flex;align-items:center;gap:5px;font-size:13px;color:' + (healthColors[overallHealth] || '#596579') + ';';
             var dotSpan = document.createElement('span');
             dotSpan.className = 'health-dot ' + overallHealth.toLowerCase();
             healthDiv.appendChild(dotSpan);
@@ -898,6 +898,11 @@
         buildYarpCluster: function(cluster, options) {
             options = options || {};
             const self = this;
+            if(cluster.nativeConfig){
+                const native=JSON.parse(JSON.stringify(cluster.nativeConfig)),preserved={};delete native.ClusterId;
+                if(options.stripPolicyMeta && native.Metadata){Object.keys(native.Metadata).forEach(key=>{if(self._isPolicyMetaKey(key)){preserved[key]=native.Metadata[key];delete native.Metadata[key];}});}
+                return {yarpCluster:native,preservedPolicyMeta:preserved};
+            }
             const yarpCluster = { "Destinations": {} };
 
             const addDestination = function(name, address, extra) {
@@ -1089,117 +1094,27 @@
         },
 
         showAddFormModal: function() {
-            const self = this;
-
-            window.DashboardModals.showFormModal({
-                title: __('modal.addCluster'),
-                icon: 'bi-plus-circle',
-                size: 'lg',
-                fields: [
-                    { name: 'clusterId', label: 'Cluster ID', type: 'text', required: true, placeholder: 'my-cluster' },
-                    { name: 'destAddress', label: __('index.cluster.destAddress') || 'Destination Address', type: 'text', required: true, placeholder: 'http://localhost:5000', value: 'http://localhost:5000' },
-                    { name: 'loadBalancingPolicy', label: __('index.cluster.lbPolicy') || 'Load Balancing', type: 'select', options: [
-                        { value: 'RoundRobin', label: 'RoundRobin' },
-                        { value: 'LeastRequests', label: 'LeastRequests' },
-                        { value: 'Random', label: 'Random' },
-                        { value: 'PowerOfTwoChoices', label: 'PowerOfTwoChoices' },
-                        { value: 'FirstAlphabetical', label: 'FirstAlphabetical' }
-                    ], value: 'RoundRobin' }
-                ],
-                data: { destAddress: 'http://localhost:5000', loadBalancingPolicy: 'RoundRobin' },
-                jsonModeCallback: function() {
-                    self._showAddJsonModal();
-                },
-                onSave: function(formData) {
-                    const clusterConfig = {
-                        Destinations: {
-                            "destination1": { "Address": formData.destAddress }
-                        },
-                        LoadBalancingPolicy: formData.loadBalancingPolicy || 'RoundRobin'
-                    };
-
-                    if (!formData.destAddress || !(formData.destAddress.startsWith('http://') || formData.destAddress.startsWith('https://'))) {
-                        window.DashboardModals.showError(__('index.cluster.invalidAddress'));
-                        return false;
-                    }
-
-                    self.saveClusterFromJson(clusterConfig, formData.clusterId);
-                    return true;
-                }
-            });
+            const self=this;
+            window.DashboardModals.showClusterEditor({title:__('modal.addCluster'),id:'',data:{Destinations:{destination1:{Address:'http://localhost:5000'}},LoadBalancingPolicy:'RoundRobin'},onSave:(draft,id)=>self.saveClusterFromJson(draft,id)});
         },
+        _showAddJsonModal: function(){this.showAddFormModal();},
 
-        _showAddJsonModal: function() {
-            const self = this;
-
-            // Default cluster template for new cluster
-            const defaultCluster = {
-                "Destinations": {
-                    "destination1": {
-                        "Address": "http://localhost:5000"
-                    }
-                },
-                "LoadBalancingPolicy": "RoundRobin"
-            };
-
-            window.DashboardModals.showJsonModal({
-                title: __('modal.addCluster'),
-                data: defaultCluster,
-                schemaType: 'cluster',
-                size: 'xl',
-                hint: __('modal.policyManagedHint') || undefined,
-                onSave: function(parsedData) {
-                    // Validate cluster config
-                    if (!parsedData.Destinations || typeof parsedData.Destinations !== 'object') {
-                        window.DashboardModals.showError(__('index.cluster.invalidDestinations'));
-                        return false;
-                    }
-
-                    // Check for valid addresses
-                    let hasValidAddress = false;
-                    for (const destName in parsedData.Destinations) {
-                        const dest = parsedData.Destinations[destName];
-                        if (dest && dest.Address && (dest.Address.startsWith('http://') || dest.Address.startsWith('https://'))) {
-                            hasValidAddress = true;
-                            break;
-                        }
-                    }
-                    if (!hasValidAddress) {
-                        window.DashboardModals.showError(__('index.cluster.invalidAddress'));
-                        return false;
-                    }
-
-                    // Save cluster
-                    self.saveClusterFromJson(parsedData);
-                    return true;
-                }
-            });
-        },
-        
         saveClusterFromJson: async function(clusterConfig, clusterId) {
             try {
                 // Generate clusterId from user input or from existing
                 if (!clusterId) {
                     // Ask for cluster ID via simple prompt
                     const id = await this.promptClusterId();
-                    if (!id) return;
+                    if (!id) return false;
                     clusterId = id;
                 }
         
                 window.DashboardModals.showInfo(__('index.cluster.saving'));
         
                 // Convert to API format
-                const apiConfig = {
-                    clusterId: clusterId,
-                    destinations: clusterConfig.Destinations,
-                    loadBalancingPolicy: clusterConfig.LoadBalancingPolicy || undefined,
-                    healthCheck: clusterConfig.HealthCheck || undefined,
-                    httpClient: clusterConfig.HttpClient || undefined,
-                    httpRequest: clusterConfig.HttpRequest || undefined,
-                    sessionAffinity: clusterConfig.SessionAffinity || undefined,
-                    metadata: clusterConfig.Metadata || undefined
-                }; 
-        
+                const apiConfig = JSON.parse(JSON.stringify(clusterConfig));
+                delete apiConfig.ClusterId; delete apiConfig.clusterId;
+
                 const response = await window.DashboardApi.endpoints.saveCluster(clusterId, apiConfig);
         
                 window.DashboardModals.showSuccess(__('index.cluster.saved'));
@@ -1211,6 +1126,7 @@
             } catch (error) {
                 console.error('[Clusters] Save failed:', error);
                 window.DashboardModals.showError(__('index.cluster.saveFailed') + error.message);
+                throw error;
             }
         },
         
@@ -1326,19 +1242,8 @@
             const yarpCluster = built.yarpCluster;
             const _preservedClusterPolicyMeta = built.preservedPolicyMeta;
 
-            window.DashboardModals.showJsonModal({
-                title: __('modal.editCluster'),
-                data: yarpCluster,
-                schemaType: 'cluster',
-                size: 'xl',
-                hint: __('modal.policyManagedHint') || undefined,
-                editableId: {
-                    label: 'Cluster ID',
-                    value: clusterId,
-                    original: clusterId,
-                    placeholder: __('modal.clusterIdPlaceholder'),
-                    readOnly: true
-                },
+            window.DashboardModals.showClusterEditor({
+                title: __('modal.editCluster'),data:yarpCluster,id:clusterId,
                 onSave: function(parsedData, newId) {
                     // Validate cluster config
                     if (!parsedData.Destinations || typeof parsedData.Destinations !== 'object') {
@@ -1373,33 +1278,18 @@
                         return false;
                     }
 
-                    self.saveClusterFromJson(parsedData, clusterId);
-                    return true;
+                    return self.saveClusterFromJson(parsedData, clusterId);
                 }
             });
         },
 
         showRenameModal: function(clusterId) {
-            const newId = prompt(__('cluster.renamePrompt'), clusterId);
-            if (newId === null) return;
-            const trimmed = newId.trim();
-            if (!trimmed || trimmed === clusterId) return;
-
-            const cluster = (window.DashboardState.get('data.clusters') || []).find(c => c.clusterId === clusterId);
-            if (!cluster) {
-                window.DashboardModals.showError(__('cluster.notFound'));
-                return;
-            }
-
-            const destinations = {};
-            (cluster.destinations || []).forEach(d => {
-                destinations[d.name || 'default'] = { Address: d.address };
-            });
-
-            this.renameCluster(clusterId, trimmed, {
-                Destinations: destinations,
-                LoadBalancingPolicy: cluster.loadBalancingPolicy || 'RoundRobin'
-            });
+            const cluster=(window.DashboardState.get('data.clusters')||[]).find(item=>item.clusterId===clusterId);
+            if(!cluster){window.DashboardModals.showError(__('cluster.notFound'));return;}
+            window.DashboardModals.showFormModal({title:__('cluster.renamePrompt'),size:'sm',fields:[{name:'newId',label:__('cluster.renamePrompt'),required:true,value:clusterId}],onSave:values=>{
+                const newId=values.newId.trim();if(newId===clusterId)return;
+                return this.renameCluster(clusterId,newId,this.buildYarpCluster(cluster).yarpCluster);
+            }});
         },
 
         renameCluster: async function(oldId, newId, clusterConfig) {
@@ -1438,7 +1328,7 @@
                 }));
             } catch (error) {
                 console.error('[Clusters] Rename failed:', error);
-                window.DashboardModals.showError(__('index.cluster.renameFailed') + error.message);
+                throw error;
             }
         },
 

@@ -221,7 +221,8 @@
                 const matchClusterId = route.clusterId && route.clusterId.toLowerCase().includes(searchLower);
                 // Also search in match path
                 let matchPath = false;
-                if (route.matchPath && route.matchPath.toLowerCase().includes(searchLower)) {
+                const path = route.match?.path ?? route.matchPath;
+                if (path && path.toLowerCase().includes(searchLower)) {
                     matchPath = true;
                 }
                 if (!matchRouteId && !matchClusterId && !matchPath) {
@@ -230,13 +231,14 @@
             }
             
             // Cluster filter
-            if (clusterId && route.clusterId !== clusterId) {
+            if (clusterId && (clusterId === '(none)' ? !!route.clusterId : route.clusterId !== clusterId)) {
                 return false;
             }
             
             // Method filter
             if (method !== 'all') {
-                if (!route.methods || !route.methods.includes(method)) {
+                const methods = route.match?.methods ?? route.methods;
+                if (!Array.isArray(methods) || !methods.includes(method)) {
                     return false;
                 }
             }

@@ -4,6 +4,8 @@
     Layout = "~/Views/Shared/_DashboardLayout.cshtml";
 }
 
+<link rel="stylesheet" href="/_content/Aneiang.Yarp.Dashboard/styles/console-routes.css" />
+<link rel="stylesheet" href="/_content/Aneiang.Yarp.Dashboard/styles/console-route-editor.css" />
 <!-- Route panel -->
 <div id="route-panel" class="card-panel mb-4">
     <div class="card-header">
@@ -55,6 +57,7 @@
 <script src="/_content/Aneiang.Yarp.Dashboard/js/editors/dashboard-config-editor.js?v=@v"></script>
 <script src="/_content/Aneiang.Yarp.Dashboard/js/editors/dashboard-form-builder.js?v=@v"></script>
 <script src="/_content/Aneiang.Yarp.Dashboard/js/editors/dashboard-diff-panel.js?v=@v"></script>
+<script src="/_content/Aneiang.Yarp.Dashboard/js/editors/console-route-editor.js?v=@v"></script>
 <script src="/_content/Aneiang.Yarp.Dashboard/js/editors/dashboard-validation-panel.js?v=@v"></script>
 <script src="/_content/Aneiang.Yarp.Dashboard/js/modules/dashboard-routes.js?v=@v"></script>
 <!-- Page config (shared scripts now in _DashboardLayout.cshtml) -->
@@ -68,12 +71,17 @@
         document.dispatchEvent(new CustomEvent('dashboard:ready'));
     })();
 
+    window.addEventListener('pagehide', () => window.RoutesModule?.cleanup());
+    window.addEventListener('pageshow', async event => {
+        if (event.persisted) { await window.RoutesModule.init(); await window.RoutesModule.loadRoutes(true); }
+    });
+
     window.routesRefresh = async function(btn) {
         var originalText = btn.innerHTML;
         btn.innerHTML = '<i class="bi bi-arrow-clockwise spin me-1"></i>';
         btn.disabled = true;
         try {
-            await window.DashboardApp?.modules?.routes?.loadRoutes?.();
+            await window.DashboardApp?.modules?.routes?.loadRoutes?.(true);
         } finally {
             btn.innerHTML = originalText;
             btn.disabled = false;

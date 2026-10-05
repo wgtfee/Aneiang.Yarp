@@ -1,0 +1,27 @@
+/* Shared controls opt in through .console-ui. Layout stays page-owned. */
+.console-ui :is(button, input, select, textarea) { font-family: inherit; box-sizing: border-box; }
+.console-ui button.primary, .console-ui button.secondary, .console-ui .btn:not(.btn-link) {
+    min-height: var(--console-control-md);
+    border-radius: var(--console-radius-control);
+}
+.console-ui :is(.form-input:not(textarea), .form-control:not(textarea), .form-select, .auth-box input) {
+    height: var(--console-control-md);
+    min-height: var(--console-control-md);
+    border-radius: var(--console-radius-control);
+    font-size: var(--console-font-control);
+}
+.console-ui table button.secondary, .console-ui .btn.btn-sm { min-height: var(--console-control-sm); }
+.console-ui .btn.btn-lg, .console-ui .console-control-lg { min-height: var(--console-control-lg); }
+.console-ui :is(button, a, input, select, textarea):focus-visible {
+    outline: 2px solid var(--console-focus);
+    outline-offset: 2px;
+}
+.console-ui :is(button, input, select, textarea):disabled { cursor: not-allowed; opacity: .65; }
+.console-ui [aria-invalid="true"] { border-color: #b42318; }
+.console-ui table { font-variant-numeric: tabular-nums; }
+.console-ui :is(h1, h2, h3) { text-wrap: balance; }
+.console-login input { height: var(--console-control-lg); }
+.console-login button { min-height: var(--console-control-lg); }
+@media (prefers-reduced-motion: reduce) {
+    .console-ui :is(button, input, select, textarea) { transition: none; }
+}

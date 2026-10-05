@@ -26,6 +26,7 @@ public class DashboardAuthController : Controller
     private readonly bool _enableTwoFactor;
     private readonly string? _twoFactorSecret;
     private readonly int _minPasswordLength;
+    private readonly string? _externalLoginUrl;
 
     // Runtime 2FA state (persisted to file)
     private static readonly string _twoFactorStateFile = Path.Combine(AppContext.BaseDirectory, "twofactor-state.json");
@@ -41,6 +42,7 @@ public class DashboardAuthController : Controller
         _authService = authService;
 
         var opt = dashboardOptions.Value;
+        _externalLoginUrl = opt.ExternalLoginUrl;
         _defaultLocale = opt.Locale;
         _authMode = opt.AuthMode;
         _jwtSecret = opt.JwtSecret;
@@ -57,6 +59,7 @@ public class DashboardAuthController : Controller
     [HttpGet("login")]
     public IActionResult Login()
     {
+        if (!string.IsNullOrWhiteSpace(_externalLoginUrl)) return LocalRedirect(_externalLoginUrl);
         ViewBag.DashboardRoutePrefix = DashboardPagesController.RoutePrefix;
         ViewBag.AuthMode = _authMode;
         ViewBag.Locale = _defaultLocale == "en-US" ? "en-US" : "zh-CN";
@@ -70,6 +73,8 @@ public class DashboardAuthController : Controller
     [HttpPost("login")]
     public async Task<IActionResult> Login([FromBody] LoginRequest request)
     {
+        if (!string.IsNullOrWhiteSpace(_externalLoginUrl))
+            return Conflict(new { code = 409, message = "请使用平台 IAM 登录入口。", loginUrl = _externalLoginUrl });
         if (request == null || string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Password))
             return Json(new { code = 400, message = "Username and password are required" });
 
@@ -153,6 +158,8 @@ public class DashboardAuthController : Controller
     [HttpGet("api/2fa/status")]
     public IActionResult GetTwoFactorStatus()
     {
+        if (!string.IsNullOrWhiteSpace(_externalLoginUrl))
+            return StatusCode(StatusCodes.Status409Conflict, new { code = 409, message = "MFA and password policy are managed by central IAM.", securityCenterUrl = _externalLoginUrl });
         var (enabled, _) = GetTwoFactorState();
         return Json(new { code = 200, data = new { enabled, minPasswordLength = _minPasswordLength } });
     }
@@ -161,6 +168,8 @@ public class DashboardAuthController : Controller
     [HttpGet("api/2fa/setup")]
     public IActionResult SetupTwoFactor()
     {
+        if (!string.IsNullOrWhiteSpace(_externalLoginUrl))
+            return StatusCode(StatusCodes.Status409Conflict, new { code = 409, message = "MFA and password policy are managed by central IAM.", securityCenterUrl = _externalLoginUrl });
         var secret = TotpHelper.GenerateSecret();
         var issuer = "Gateway Dashboard";
         var account = _jwtUsername ?? "admin";
@@ -172,6 +181,8 @@ public class DashboardAuthController : Controller
     [HttpPost("api/2fa/verify")]
     public IActionResult VerifyTwoFactor([FromBody] JsonElement body)
     {
+        if (!string.IsNullOrWhiteSpace(_externalLoginUrl))
+            return StatusCode(StatusCodes.Status409Conflict, new { code = 409, message = "MFA and password policy are managed by central IAM.", securityCenterUrl = _externalLoginUrl });
         var code = body.TryGetProperty("code", out var codeEl) ? codeEl.GetString() : null;
         var secret = body.TryGetProperty("secret", out var secretEl) ? secretEl.GetString() : null;
 
@@ -189,6 +200,8 @@ public class DashboardAuthController : Controller
     [HttpPost("api/2fa/disable")]
     public IActionResult DisableTwoFactor()
     {
+        if (!string.IsNullOrWhiteSpace(_externalLoginUrl))
+            return StatusCode(StatusCodes.Status409Conflict, new { code = 409, message = "MFA and password policy are managed by central IAM.", securityCenterUrl = _externalLoginUrl });
         SaveTwoFactorState(false, null);
         return Json(new { code = 200, message = "Two-factor authentication disabled" });
     }

@@ -7,6 +7,8 @@ namespace Aneiang.Yarp.Dashboard.Modules.Dashboard.Models;
 /// </summary>
 public class DashboardClusterResponse
 {
+    [JsonPropertyName("nativeConfig")]
+    public System.Text.Json.JsonElement NativeConfig { get; set; }
     /// <summary>Cluster identifier. Kept for compatibility; prefer clusterKey for new clients.</summary>
     [JsonPropertyName("clusterId")]
     public string ClusterId { get; set; } = string.Empty;

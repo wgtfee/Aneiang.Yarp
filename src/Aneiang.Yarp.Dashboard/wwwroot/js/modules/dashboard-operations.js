@@ -5,6 +5,7 @@
 (function() {
     'use strict';
 
+    var scope = null;
     var trafficChart = null;
     var trafficUpdateInterval = null;
     var currentTimeRange = 15;
@@ -22,6 +23,8 @@
      * Initialize the operations module
      */
     function init() {
+        if (scope) return;
+        scope = window.DashboardLifecycle.scope();
         registerEndpoints();
     }
 
@@ -30,10 +33,10 @@
      */
     function registerEndpoints() {
         if (window.DashboardApi && DashboardApi.endpoints) {
-            DashboardApi.endpoints.getAlertSummary = function() { return DashboardApi.get(endpoints.alertSummary); };
-            DashboardApi.endpoints.getTrafficData = function(minutes) { return DashboardApi.get(endpoints.traffic + '?minutes=' + (minutes || 15)); };
-            DashboardApi.endpoints.getTopIssues = function(count) { return DashboardApi.get(endpoints.topIssues + '?count=' + (count || 5)); };
-            DashboardApi.endpoints.getHealthSummary = function() { return DashboardApi.get(endpoints.healthSummary); };
+            DashboardApi.endpoints.getAlertSummary = function(options) { return DashboardApi.get(endpoints.alertSummary, null, options); };
+            DashboardApi.endpoints.getTrafficData = function(minutes, options) { return DashboardApi.get(endpoints.traffic, { minutes: minutes || 15 }, options); };
+            DashboardApi.endpoints.getTopIssues = function(count, options) { return DashboardApi.get(endpoints.topIssues, { count: count || 5 }, options); };
+            DashboardApi.endpoints.getHealthSummary = function(options) { return DashboardApi.get(endpoints.healthSummary, null, options); };
             DashboardApi.endpoints.exportSnapshot = function() { return DashboardApi.get(endpoints.snapshot); };
         }
     }
@@ -43,22 +46,19 @@
      * 加载告警摘要数据
      */
     async function loadAlertSummary() {
-        try {
-            var data = await DashboardApi.endpoints.getAlertSummary();
-            if (!data) return;
+        const range = currentTimeRange;
+        return scope.read('loadAlertSummary', options => DashboardApi.endpoints.getAlertSummary(options), data => {
             
             // Update alert cards
-            updateElement('alert-unhealthy', data.unhealthyCount > 0 ? data.unhealthyCount : '-');
-            updateElement('alert-circuit', data.circuitBreakerCount > 0 ? data.circuitBreakerCount : '-');
-            updateElement('alert-rate-limit', data.recentErrors > 0 ? data.recentErrors : '-');
-            updateElement('alert-events', data.unhandledEvents > 0 ? data.unhandledEvents : '-');
+            updateElement('alert-unhealthy', data.unhealthyCount ?? '-');
+            updateElement('alert-circuit', data.circuitBreakerCount ?? '-');
+            updateElement('alert-rate-limit', data.recentErrors ?? '-');
+            updateElement('alert-events', data.unhandledEvents ?? '-');
 
             // Add pulse animation to critical alerts
             togglePulse('alert-unhealthy', data.unhealthyCount > 0);
             togglePulse('alert-circuit', data.circuitBreakerCount > 0);
-        } catch (e) {
-            console.error('[OpsModule] Failed to load alert summary:', e);
-        }
+        }, document.getElementById('alert-unhealthy')?.parentElement, loadAlertSummary);
     }
 
     /**
@@ -66,22 +66,21 @@
      * 加载并渲染流量图表
      */
     async function loadTrafficChart() {
-        try {
-            var data = await DashboardApi.endpoints.getTrafficData(currentTimeRange);
-            if (!data) return;
+        const range = currentTimeRange;
+        return scope.read('loadTrafficChart', options => DashboardApi.endpoints.getTrafficData(range, options), data => {
             renderTrafficChart(data);
             
             // Update current QPS badge (traffic chart header)
             var qpsEl = document.getElementById('current-qps');
             if (qpsEl) {
-                var qpsValue = (data.currentQps != null && !isNaN(data.currentQps)) ? data.currentQps : 0;
+                var qpsValue = (data.currentQps != null && !isNaN(data.currentQps)) ? data.currentQps : '-';
                 qpsEl.textContent = qpsValue + ' req/s';
             }
 
             // Update stat card QPS value (overview page)
             var statQpsEl = document.getElementById('stat-qps');
             if (statQpsEl) {
-                var qpsVal = (data.currentQps != null && !isNaN(data.currentQps)) ? data.currentQps : 0;
+                var qpsVal = (data.currentQps != null && !isNaN(data.currentQps)) ? data.currentQps : '-';
                 statQpsEl.textContent = qpsVal;
             }
 
@@ -91,9 +90,7 @@
                 var trend = getQpsTrend(data);
                 trendEl.innerHTML = trend;
             }
-        } catch (e) {
-            console.error('[OpsModule] Failed to load traffic data:', e);
-        }
+        }, document.getElementById('current-qps')?.parentElement, loadTrafficChart);
     }
 
     /**
@@ -215,14 +212,11 @@
      * 加载异常路由和高延迟集群数据
      */
     async function loadTopErrors() {
-        try {
-            var data = await DashboardApi.endpoints.getTopIssues(5);
-            if (!data) return;
+        const range = currentTimeRange;
+        return scope.read('loadTopErrors', options => DashboardApi.endpoints.getTopIssues(5, options), data => {
             renderErrorRoutes(data.errorRoutes || []);
             renderSlowClusters(data.slowClusters || []);
-        } catch (e) {
-            console.error('[OpsModule] Failed to load top issues:', e);
-        }
+        }, document.getElementById('error-routes-count')?.parentElement, loadTopErrors);
     }
 
     /**
@@ -328,33 +322,17 @@
      * Load system health metrics
      */
     async function loadSystemHealth() {
-        try {
-            // Use endpoints.getInfo (the correct API path), not DashboardApi.getInfo (doesn't exist)
-            var info = await window.DashboardApi.endpoints.getInfo();
-            if (!info) return;
-
-            // Memory
-            var memMB = info.memoryWorkingSet || (info.memoryMb ? info.memoryMb * 1024 * 1024 : 0);
-            var memMBVal = Math.round(memMB / (1024 * 1024));
-            updateElement('sys-mem-value', memMBVal + ' MB');
-            var memPct = info.totalMemory > 0
-                ? Math.min(100, Math.round((memMB / info.totalMemory) * 100))
-                : Math.min(100, Math.round((memMB / (8 * 1024 * 1024 * 1024)) * 100)); // fallback: 8GB
-            var memBar = document.getElementById('sys-mem-bar');
-            if (memBar) memBar.style.width = memPct + '%';
-
-            // CPU (approximate from process CPU time)
-            var cpuPct = info.cpuUsage || 0;
-            updateElement('sys-cpu-value', cpuPct + '%');
-            var cpuBar = document.getElementById('sys-cpu-bar');
-            if (cpuBar) cpuBar.style.width = Math.min(100, cpuPct) + '%';
-
-            // GC + Threads
-            updateElement('sys-gc-value', info.gcCount ?? '--');
-            updateElement('sys-thread-value', info.threadCount ?? '--');
-        } catch (e) {
-            console.error('[OpsModule] System health load failed:', e);
-        }
+        return scope.read('systemHealth', options => DashboardApi.endpoints.getInfo(options), info => {
+            const bytes = info.memoryWorkingSet ?? (info.memoryMb == null ? null : info.memoryMb * 1024 * 1024);
+            updateElement('sys-mem-value', bytes == null ? '--' : Math.round(bytes / (1024 * 1024)) + ' MB');
+            const percent = bytes != null && info.totalMemory > 0 ? Math.min(100, Math.round(bytes / info.totalMemory * 100)) : null;
+            const memoryBar = document.getElementById('sys-mem-bar');
+            if (memoryBar) { memoryBar.style.width = percent == null ? '0%' : percent + '%'; memoryBar.hidden = percent == null; }
+            updateElement('sys-cpu-value', info.cpuUsage == null ? '--' : info.cpuUsage + '%');
+            const cpuBar = document.getElementById('sys-cpu-bar');
+            if (cpuBar) { cpuBar.style.width = Math.min(100, info.cpuUsage || 0) + '%'; cpuBar.hidden = info.cpuUsage == null; }
+            updateElement('sys-gc-value', info.gcCount ?? '--'); updateElement('sys-thread-value', info.threadCount ?? '--');
+        }, document.getElementById('sys-mem-value')?.parentElement, loadSystemHealth);
     }
 
     function updateElement(id, value) {
@@ -382,6 +360,7 @@
     }
 
     function __(key) {
+        if (window.DashboardI18n) return window.DashboardI18n.t(key);
         if (window.I18N && I18N[key]) return I18N[key];
         return key;
     }
@@ -391,8 +370,8 @@
      */
     function startAutoRefresh() {
         stopAutoRefresh();
-        trafficUpdateInterval = setInterval(function() {
-            loadTrafficChart();
+        trafficUpdateInterval = scope.every(function() {
+            return loadTrafficChart();
         }, AUTO_REFRESH_SECONDS * 1000);
     }
 
@@ -408,6 +387,7 @@
 
     window.OpsModule = {
         init: init,
+        destroy: function() { stopAutoRefresh(); scope?.destroy(); scope = null; trafficChart?.destroy(); trafficChart = null; },
         loadAlertSummary: loadAlertSummary,
         loadTrafficChart: loadTrafficChart,
         loadTopErrors: loadTopErrors,

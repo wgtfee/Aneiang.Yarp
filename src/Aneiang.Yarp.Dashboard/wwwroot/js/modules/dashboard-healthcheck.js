@@ -10,31 +10,25 @@
 
         init: async function() {
             if (this.initialized) return;
+            this.scope = window.DashboardLifecycle.scope();
             this.setupEvents();
             this.initialized = true;
-            setTimeout(function() { HealthCheckModule.loadHealthStatus(); }, 0);
+            this.scope.later(function() { HealthCheckModule.loadHealthStatus(); }, 0);
         },
 
-        loadHealthStatus: async function() {
-            try {
-                var container = window.DashboardDOM.safe('#health-content');
-                if (!container) return;
-
-                window.DashboardDOM.showLoading(container, __('health.loading'));
-
-                var [statusData, configsData] = await Promise.all([
-                    window.DashboardApi.endpoints.getHealthCheckStatus(),
-                    window.DashboardApi.endpoints.getClusterHealthConfigs()
-                ]);
-
-                // Use HealthCheckModule explicitly instead of this to avoid context issues
-                HealthCheckModule.renderHealthStatus(statusData || [], configsData || [], container);
-            } catch (error) {
-                console.error('[HealthCheck] Load failed:', error);
-                var container = window.DashboardDOM.safe('#health-content');
-                if (container) window.DashboardDOM.showError(container, __('health.loadFailed'));
-            }
+        loadHealthStatus: function() {
+            const container = window.DashboardDOM.safe('#health-content');
+            if (!container) return Promise.resolve(false);
+            return this.scope.read('health', options => Promise.all([
+                window.DashboardApi.endpoints.getHealthCheckStatus(options),
+                window.DashboardApi.endpoints.getClusterHealthConfigs(options)
+            ]), data => {
+                if (!Array.isArray(data[0]) || !Array.isArray(data[1])) throw new Error(__('api.emptyResponse'));
+                this.renderHealthStatus(data[0], data[1], container);
+            }, container, () => this.loadHealthStatus());
         },
+
+        destroy: function() { this.scope?.destroy(); this.initialized = false; },
 
         renderHealthStatus: function(statusList, configList, container) {
             window.DashboardDOM.clear(container);
@@ -58,18 +52,24 @@
             var healthyCount = 0, unhealthyCount = 0, unknownCount = 0;
             statusList.forEach(function(s) {
                 var hc = s.healthCheck;
-                if (!hc) { unknownCount++; return; }
-                var hasActive = hc.active && hc.active.enabled;
-                var hasPassive = hc.passive && hc.passive.enabled;
-                if (hasActive || hasPassive) { healthyCount++; }
-                else { unknownCount++; }
+                if (hc?.active?.enabled || hc?.passive?.enabled) healthyCount++;
+                // Runtime health comes from YARP destination state, never from monitoring configuration.
+                var runtime = s.runtime || [];
+                if (!runtime.length) { unknownCount += s.destinationCount || 0; return; }
+                runtime.forEach(function(destination) {
+                    var states = [];
+                    if (hc?.active?.enabled) states.push(destination.active);
+                    if (hc?.passive?.enabled) states.push(destination.passive);
+                    if (states.includes('Unhealthy')) unhealthyCount++;
+                    else if (!states.length || states.some(state => state !== 'Healthy')) unknownCount++;
+                });
             });
 
             var html = '';
             html += '<div class="row g-3 mb-4">';
-            html += '<div class="col-md-4"><div class="stat-mini-card"><div class="stat-mini-value" style="color:#22c55e">' + healthyCount + '</div><div class="stat-mini-label">' + __('health.monitoring') + '</div></div></div>';
-            html += '<div class="col-md-4"><div class="stat-mini-card"><div class="stat-mini-value" style="color:#ef4444">' + unhealthyCount + '</div><div class="stat-mini-label">' + __('health.unhealthy') + '</div></div></div>';
-            html += '<div class="col-md-4"><div class="stat-mini-card"><div class="stat-mini-value" style="color:#94a3b8">' + unknownCount + '</div><div class="stat-mini-label">' + __('health.unknown') + '</div></div></div>';
+            html += '<div class="col-md-4"><div class="stat-mini-card"><div class="stat-mini-value" style="color:#047857">' + healthyCount + '</div><div class="stat-mini-label">' + __('health.monitoring') + '</div></div></div>';
+            html += '<div class="col-md-4"><div class="stat-mini-card"><div class="stat-mini-value" style="color:#ef4444">' + unhealthyCount + '</div><div class="stat-mini-label">' + __('health.runtimeUnhealthy') + '</div></div></div>';
+            html += '<div class="col-md-4"><div class="stat-mini-card"><div class="stat-mini-value" style="color:#596579">' + unknownCount + '</div><div class="stat-mini-label">' + __('health.runtimeUnknown') + '</div></div></div>';
             html += '</div>';
 
             // Cluster list
@@ -101,7 +101,7 @@
                         if (hc.active.interval) parts.push(hc.active.interval);
                         if (hc.active.timeout) parts.push(__('health.timeout') + ': ' + hc.active.timeout);
                         if (hc.active.policy) parts.push(hc.active.policy);
-                        activeDetail += '<small class="text-muted d-block mt-1">' + parts.join(' · ') + '</small>';
+                        activeDetail += '<small class="text-muted d-block mt-1">' + window.DashboardUtils.escapeHtml(parts.join(' · ')) + '</small>';
                     }
                 }
 
@@ -112,11 +112,11 @@
                         var pParts = [];
                         if (hc.passive.policy) pParts.push(hc.passive.policy);
                         if (hc.passive.reactivationPeriod) pParts.push(__('health.reactivation') + ': ' + hc.passive.reactivationPeriod);
-                        passiveDetail += '<small class="text-muted d-block mt-1">' + pParts.join(' · ') + '</small>';
+                        passiveDetail += '<small class="text-muted d-block mt-1">' + window.DashboardUtils.escapeHtml(pParts.join(' · ')) + '</small>';
                     }
                 }
 
-                html += '<tr class="cluster-row health-' + (isMonitored ? 'healthy' : 'unknown') + '">';
+                html += '<tr class="cluster-row health-' + (isMonitored ? 'monitored' : 'unknown') + '">';
                 html += '<td><strong>' + window.DashboardUtils.escapeHtml(s.clusterId) + '</strong></td>';
                 html += '<td>' + (s.destinationCount || 0) + '</td>';
                 html += '<td>' + activeDetail + '</td>';
@@ -131,8 +131,8 @@
         },
 
         setupEvents: function() {
-            document.addEventListener('dashboard:shortcut:refresh', function() { HealthCheckModule.loadHealthStatus(); });
-            document.addEventListener('dashboard:localeChange', function() { HealthCheckModule.loadHealthStatus(); });
+            this.scope.on(document, 'dashboard:shortcut:refresh', function() { HealthCheckModule.loadHealthStatus(); });
+            this.scope.on(document, 'dashboard:localeChange', function() { HealthCheckModule.loadHealthStatus(); });
         }
     };
 

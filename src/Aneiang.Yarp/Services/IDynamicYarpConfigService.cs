@@ -18,6 +18,10 @@ public interface IDynamicYarpConfigService
     /// </summary>
     Task<RouteOperationResult> TryAddRouteConfig(RouteConfig route, string source = "dashboard", string? createdBy = "dashboard-user");
 
+    /// <summary>Save only if the complete current route still has the expected revision.</summary>
+    Task<RouteOperationResult> TrySaveRouteIfCurrent(RouteConfig route, string expectedRevision, string? createdBy)
+        => throw new NotSupportedException("Conditional route saves are not supported by this provider.");
+
     /// <summary>
     /// Add or update a cluster from a complete native YARP <see cref="ClusterConfig"/>, preserving all
     /// advanced properties (SessionAffinity, HttpClient, HttpRequest, per-destination metadata, etc.).

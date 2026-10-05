@@ -1,0 +1,20 @@
+.console-security .registry-filters { display:flex; flex-wrap:wrap; gap:var(--console-space-3,12px); align-items:end; margin-bottom:16px; }
+.console-security .registry-filters label { display:grid; gap:6px; font-size:13px; }
+.console-security .registry-pagination { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:12px; padding-top:16px; font-variant-numeric:tabular-nums; }
+.console-security .console-table-scroll { overflow:auto; }
+.console-security textarea.form-input { min-height:90px; resize:vertical; }
+.console-security #alertDialogMessage { overflow-wrap:anywhere; }
+@media (max-width:600px) { .console-security .registry-filters label { flex:1 1 140px; } .console-security .registry-pagination { justify-content:space-between; } }
+@media (max-width:800px) {
+    .console-security .shell { grid-template-rows:auto 1fr; }
+    .console-security aside { align-items:center; }
+    .console-security aside a,.console-security aside button { height:40px; flex:0 0 auto; }
+    .console-security main { align-self:start; }
+}
+
+.console-security .registry-role-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:16px}
+.console-security .registry-role-card{border:1px solid var(--console-border);border-radius:12px;padding:16px;min-width:0;overflow-wrap:anywhere}.console-security .registry-role-card h3{font-size:16px;margin:0 0 12px}.console-security .registry-role-card .toolbar{margin:12px 0 0}
+.console-security .resource-workspace{display:grid;grid-template-columns:220px minmax(0,1fr);gap:20px}.console-security .resource-directory{min-width:0}
+.console-security .resource-catalog{display:flex;flex-direction:column;gap:8px;max-height:70dvh;overflow:auto}.console-security .resource-catalog button{display:flex;flex-direction:column;align-items:start;white-space:normal;text-align:left;padding:12px;overflow-wrap:anywhere}.console-security .resource-catalog button[aria-pressed="true"]{background:var(--console-primary-soft,#e7f0fc);border-color:var(--console-focus,#1769d2)}
+.console-security .resource-manifest{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 16px;font-size:13px;margin:0 0 20px}.console-security .resource-manifest dd{margin:0;overflow-wrap:anywhere}
+@media(max-width:800px){.console-security .resource-workspace{grid-template-columns:1fr}.console-security .resource-catalog{max-height:200px}.console-security .resource-manifest{grid-template-columns:1fr;gap:8px}}

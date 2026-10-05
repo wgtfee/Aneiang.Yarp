@@ -48,7 +48,11 @@ public class ClusterConfigController : ConfigControllerBase
             ClusterConfig? cluster;
             try
             {
-                cluster = Aneiang.Yarp.Serialization.YarpJsonConfig.DeserializeCluster(config);
+                var strictOptions = new JsonSerializerOptions(Aneiang.Yarp.Serialization.YarpJsonConfig.Options)
+                {
+                    UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+                };
+                cluster = config.Deserialize<ClusterConfig>(strictOptions);
             }
             catch (Exception parseEx)
             {
@@ -58,6 +62,8 @@ public class ClusterConfigController : ConfigControllerBase
             if (cluster == null)
                 return BadRequest(new { code = 400, message = "Cluster configuration is required" });
 
+            if (!string.IsNullOrEmpty(cluster.ClusterId) && !string.Equals(cluster.ClusterId,clusterId,StringComparison.Ordinal))
+                return BadRequest(new { code = 400, message = "请通过单独的重命名操作修改 Cluster ID。" });
             cluster = cluster with { ClusterId = clusterId };
 
             if (cluster.Destinations == null || cluster.Destinations.Count == 0)

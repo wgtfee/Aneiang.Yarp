@@ -74,6 +74,8 @@ internal static class DashboardRouteMapper
 
         return new DashboardRouteResponse
         {
+            NativeConfig = System.Text.Json.JsonSerializer.SerializeToElement(route, Aneiang.Yarp.Serialization.YarpJsonConfig.Options),
+            Revision = Aneiang.Yarp.Serialization.RouteRevision.For(route),
             RouteId = route.RouteId ?? string.Empty,
             RouteUid = dynamicRoute?.RouteUid,
             RouteKey = route.RouteId ?? string.Empty,

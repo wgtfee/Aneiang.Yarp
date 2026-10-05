@@ -367,10 +367,10 @@
         },
 
         deleteSession: async function (sessionId) {
-            if (!confirm(_t('ai.history.confirmDelete', '确认删除此对话？'))) return;
+            DashboardModals.showConfirm(_t('ai.history.confirmDelete','确认删除此对话？'),async()=>{
             try {
                 await DashboardApi.endpoints.deleteAISession(sessionId);
-                var item = document.querySelector('.ai-hist-item[data-sid="' + sessionId + '"]');
+                var item = [...document.querySelectorAll('.ai-hist-item')].find(element=>element.dataset.sid===sessionId);
                 if (item) item.remove();
 
                 var list = document.querySelector('.ai-history-list');
@@ -379,8 +379,9 @@
                 }
                 if (sessionId === S.sessionId) AIChat.clearSession();
             } catch (e) {
-                console.warn('[AIChat] Delete failed:', e);
+                throw e;
             }
+            },null,{danger:true});
         }
     };
 

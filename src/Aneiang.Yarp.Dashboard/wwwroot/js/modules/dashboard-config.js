@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Dashboard Config Module - Configuration import/export and history management
  */
 (function() {

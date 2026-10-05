@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Dashboard Utilities - Common helper functions
  */
 (function() {
@@ -118,6 +118,12 @@
         }
         
         return result !== undefined ? result : defaultValue;
+    };
+
+    // Escape for a JavaScript single-quoted string nested inside an HTML attribute.
+    window.DashboardUtils.escapeJsAttribute = function(value) {
+        const text=String(value ?? '').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n').replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
+        return window.DashboardUtils.escapeHtml(text);
     };
 
     window.DashboardUtils.escapeHtml = function(text) {

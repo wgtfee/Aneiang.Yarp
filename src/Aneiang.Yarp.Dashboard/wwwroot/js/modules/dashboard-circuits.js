@@ -11,19 +11,20 @@
 
         init: function() {
             if (this.initialized) return;
+            this.scope = window.DashboardLifecycle.scope();
             this.setupEvents();
             this.initialized = true;
         },
 
         setupEvents: function() {
             var self = this;
-            document.addEventListener('dashboard:ready', function() {
+            self.scope.on(document, 'dashboard:ready', function() {
                 if (self.autoRefreshInterval) clearInterval(self.autoRefreshInterval);
-                self.autoRefreshInterval = setInterval(function() {
-                    self.load();
+                self.autoRefreshInterval = self.scope.every(function() {
+                    return self.load();
                 }, 15000);
             });
-            document.addEventListener('dashboard:localeChange', function() { self.load(); });
+            self.scope.on(document, 'dashboard:localeChange', function() { self.load(); });
         },
 
         destroy: function() {
@@ -31,24 +32,18 @@
                 clearInterval(this.autoRefreshInterval);
                 this.autoRefreshInterval = null;
             }
+            this.scope?.destroy();
+            this.modal?.dispose();
             this.initialized = false;
         },
 
         load: async function() {
-            try {
-                var container = document.getElementById('circuit-content');
-                if (!container) return;
-
-                var data = await window.DashboardApi.getCircuitBreakerStatus();
-                this.render(data, container);
-                this.updateRefreshTime();
-            } catch (error) {
-                console.error('[Circuit] Load failed:', error);
-                var container = document.getElementById('circuit-content');
-                if (container) {
-                    container.innerHTML = '<div class="alert alert-danger">' + __('circuit.loadFailed') + '</div>';
-                }
-            }
+            var container = document.getElementById('circuit-content');
+            if (!container) return false;
+            return this.scope.read('load', options => window.DashboardApi.getCircuitBreakerStatus(options), data => {
+                this.render(data, container); this.updateRefreshTime();
+                window.DashboardLifecycle.applyCapabilities(container);
+            }, container, () => this.load());
         },
 
         render: function(data, container) {
@@ -174,26 +169,13 @@
             return '-';
         },
 
-        resetAll: async function() {
+        resetAll: function() {
+            var self = this;
             window.DashboardModals.showConfirm(__('circuit.resetConfirm'), async function() {
-                try {
-                    await window.DashboardApi.resetCircuitBreakers();
-                    window.DashboardModals.showSuccess(__('circuit.resetSuccess'));
-                    await self.load();
-                } catch (e) { window.DashboardModals.showError(__('circuit.resetFailed')); }
-            }, null, { danger: true });
-            try {
                 await window.DashboardApi.resetCircuitBreakers();
-                if (window.DashboardModals) {
-                    window.DashboardModals.showToast(__('circuit.resetSuccess'), 'success');
-                }
-                await this.load();
-            } catch (error) {
-                console.error('[Circuit] Reset failed:', error);
-                if (window.DashboardModals) {
-                    window.DashboardModals.showError(__('circuit.resetFailed'));
-                }
-            }
+                window.DashboardModals.showSuccess(__('circuit.resetSuccess'));
+                await self.load();
+            }, null, { danger: true });
         },
 
         updateRefreshTime: function() {

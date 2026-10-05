@@ -14,7 +14,7 @@ internal interface IRouteConfigManager
     Task<RouteOperationResult> TryAddRoute(RegisterRouteRequest request, string source, string? createdBy);
 
     /// <summary>Add or update a route from a complete native <see cref="RouteConfig"/>.</summary>
-    Task<RouteOperationResult> TryAddRouteConfig(RouteConfig route, string source, string? createdBy);
+    Task<RouteOperationResult> TryAddRouteConfig(RouteConfig route, string source, string? createdBy, string? expectedRevision = null);
 
     /// <summary>Remove a route and optionally its orphaned cluster.</summary>
     Task<RouteOperationResult> TryRemoveRoute(string routeName, string? clientIp, bool removeOrphanedCluster);

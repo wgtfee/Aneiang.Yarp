@@ -18,10 +18,15 @@ public static class DashboardI18n
     /// <summary>English translation dictionary.</summary>
     public static readonly Dictionary<string, string> EnUS;
 
+    private static readonly Dictionary<string,string> SecurityKeys;
+    private static readonly System.Text.RegularExpressions.Regex SecurityPattern;
+
     static DashboardI18n()
     {
         ZhCN = LoadLocale("zh-CN");
         EnUS = LoadLocale("en-US");
+        SecurityKeys=ZhCN.Where(x=>x.Key.StartsWith("security.copy.",StringComparison.Ordinal)).ToDictionary(x=>x.Value,x=>x.Key,StringComparer.Ordinal);
+        SecurityPattern=new System.Text.RegularExpressions.Regex(string.Join("|",SecurityKeys.Keys.OrderByDescending(x=>x.Length).Select(System.Text.RegularExpressions.Regex.Escape)),System.Text.RegularExpressions.RegexOptions.Compiled);
     }
 
     /// <summary>Returns the translation dictionary for the given locale.</summary>
@@ -37,6 +42,13 @@ public static class DashboardI18n
     {
         var dict = GetDict(locale);
         return JsonSerializer.Serialize(dict);
+    }
+
+    // Only repository-owned static UI copy is passed here; user names and data are never translated.
+    public static string SecurityLiteral(string? locale, string text)
+    {
+        if (!string.Equals(locale,"en-US",StringComparison.OrdinalIgnoreCase)) return text;
+        return SecurityPattern.Replace(text,match=>EnUS.GetValueOrDefault(SecurityKeys[match.Value],match.Value));
     }
 
     private static Dictionary<string, string> LoadLocale(string locale)
@@ -73,6 +85,7 @@ public static class DashboardI18n
     private static readonly string[] DomainFiles =
     [
         "core.json",
+        "security.json",
         "clusters.json",
         "routes.json",
         "logs.json",
