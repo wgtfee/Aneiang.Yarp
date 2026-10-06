@@ -47,7 +47,7 @@
             const stats = this.scope.read('stats', options => DashboardApi.endpoints.getStats(options), data => {
                 const setEl = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
                 setEl('stat-total-requests', (data.totalRequests ?? 0).toLocaleString());
-                setEl('stat-success-rate', (data.successRate ?? 0) + '%');
+                setEl('stat-success-rate', window.DashboardI18n.formatNumber(data.successRate ?? 0) + '%');
                 setEl('stat-avg-latency', (data.avgLatency ?? 0) + 'ms');
                 setEl('stat-rpm', data.requestsPerMin ?? 0);
                 this.renderLatencyChart(data); this.renderStatusChart(data);

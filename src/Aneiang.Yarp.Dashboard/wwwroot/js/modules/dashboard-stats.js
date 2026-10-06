@@ -71,7 +71,7 @@
                     </div>
                     <div class="col-md-3 col-sm-6">
                         <div class="stat-mini-card">
-                            <div class="stat-mini-value" style="color:${successRateColor}">${data.successRate || 0}%</div>
+                            <div class="stat-mini-value" style="color:${successRateColor}">${window.DashboardI18n.formatNumber(data.successRate || 0)}%</div>
                             <div class="stat-mini-label">${__('stats.successRate')}</div>
                             <div class="stat-mini-sub">${data.successCount || 0} / ${data.errorCount || 0}</div>
                         </div>
