@@ -1,3 +1,4 @@
+using Aneiang.Yarp.Dashboard.Infrastructure.Performance;
 using Aneiang.Yarp.Dashboard.Modules.ProxyLog.Models;
 using Aneiang.Yarp.Dashboard.Modules.ProxyLog.Services;
 using Aneiang.Yarp.Dashboard.Infrastructure;
@@ -19,22 +20,26 @@ public class OperationsPerformanceController : ControllerBase
     private readonly IMemoryCache _memoryCache;
     private readonly IProxyLogRepository _logRepository;
     private readonly DashboardOptions _options;
+    private readonly ProxyTrafficMetrics _metrics;
 
     public OperationsPerformanceController(
         IDashboardLogQueryService logQuery,
         IMemoryCache memoryCache,
         IProxyLogRepository logRepository,
-        IOptions<DashboardOptions> options)
+        IOptions<DashboardOptions> options,
+        ProxyTrafficMetrics metrics)
     {
         _logQuery = logQuery;
         _memoryCache = memoryCache;
         _logRepository = logRepository;
         _options = options.Value;
+        _metrics = metrics;
     }
 
     [HttpGet("traffic")]
     public IActionResult GetTrafficData([FromQuery] int minutes = 15)
     {
+        minutes = Math.Clamp(minutes, 1, 60);
         var data = _memoryCache.GetOrCreate($"ops:traffic:{minutes}", entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(10);
@@ -45,6 +50,7 @@ public class OperationsPerformanceController : ControllerBase
 
     private TrafficData ComputeTrafficData(int minutes)
     {
+        var currentQps = Math.Round(_metrics.ReadGlobal().Count / (double)ProxyTrafficMetrics.WindowSeconds, 2);
         if (_options.LogPersistenceEnabled)
         {
             try
@@ -52,14 +58,14 @@ public class OperationsPerformanceController : ControllerBase
                 var sqlStartTime = DateTime.Now.AddMinutes(-minutes);
                 var buckets = _logRepository.GetTrafficDataAsync(sqlStartTime).GetAwaiter().GetResult();
                 if (buckets.Count == 0)
-                    return new TrafficData { Labels = new(), Qps = new(), Errors = new(), CurrentQps = 0, TimeRange = minutes };
+                    return new TrafficData { Labels = new(), Qps = new(), Errors = new(), CurrentQps = currentQps, TimeRange = minutes };
 
                 return new TrafficData
                 {
                     Labels = buckets.Select(b => b.TimeBucket.ToString("HH:mm")).ToList(),
                     Qps = buckets.Select(b => b.RequestCount).ToList(),
                     Errors = buckets.Select(b => b.ErrorCount).ToList(),
-                    CurrentQps = buckets.Last().RequestCount,
+                    CurrentQps = currentQps,
                     TimeRange = minutes
                 };
             }
@@ -70,7 +76,7 @@ public class OperationsPerformanceController : ControllerBase
         var entries = logSnapshot.Entries.Where(e => e.EventType == LogEventType.ProxyResponse).ToList();
 
         if (entries.Count == 0)
-            return new TrafficData { Labels = new(), Qps = new(), Errors = new(), CurrentQps = 0, TimeRange = minutes };
+            return new TrafficData { Labels = new(), Qps = new(), Errors = new(), CurrentQps = currentQps, TimeRange = minutes };
 
         var endTime = DateTime.Now;
         var startTime = endTime.AddMinutes(-minutes);
@@ -88,9 +94,6 @@ public class OperationsPerformanceController : ControllerBase
             qpsData.Add(bucket.Count);
             errorData.Add(bucket.Count(e => e.StatusCode >= 400));
         }
-
-        var oneMinAgo = endTime.AddMinutes(-1);
-        var currentQps = entries.Count(e => e.Timestamp >= oneMinAgo);
 
         return new TrafficData { Labels = labels, Qps = qpsData, Errors = errorData, CurrentQps = currentQps, TimeRange = minutes };
     }
@@ -185,9 +188,10 @@ public class OperationsPerformanceController : ControllerBase
     private class TrafficData
     {
         public List<string> Labels { get; set; } = new();
+        // Compatibility field: historical diagnostic-log counts per chart bucket, not a live rate.
         public List<int> Qps { get; set; } = new();
         public List<int> Errors { get; set; } = new();
-        public int CurrentQps { get; set; }
+        public double CurrentQps { get; set; }
         public int TimeRange { get; set; }
     }
 

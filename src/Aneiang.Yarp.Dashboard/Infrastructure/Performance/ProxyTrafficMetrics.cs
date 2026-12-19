@@ -18,6 +18,7 @@ public sealed class ProxyTrafficMetrics
     private readonly long _start;
     private readonly Window[] _global = Enumerable.Range(0, GlobalStripes).Select(_ => new Window()).ToArray();
     private readonly object _seriesGate = new();
+    private long _nextRetirementSlice;
     private readonly ConcurrentDictionary<(string Route, string Cluster), Window> _routes = new();
 
     public ProxyTrafficMetrics() : this(TimeProvider.System) { }
@@ -41,6 +42,9 @@ public sealed class ProxyTrafficMetrics
         var key = (routeId, clusterId);
         if (!_routes.TryGetValue(key, out var window))
         {
+            // Once full, avoid serializing every miss on the registry lock.
+            if (slice < Volatile.Read(ref _nextRetirementSlice))
+                return;
             lock (_seriesGate)
             {
                 if (!_routes.TryGetValue(key, out window))
@@ -48,11 +52,16 @@ public sealed class ProxyTrafficMetrics
                     // Keep cardinality bounded. Retire only idle series, keeping totals in the independent global window.
                     if (_routes.Count >= MaxRouteSeries)
                     {
+                        if (slice < _nextRetirementSlice)
+                            return;
                         foreach (var stale in _routes)
                             if (stale.Value.TryRetire(slice - SliceCount))
                                 _routes.TryRemove(stale.Key, out _);
                         if (_routes.Count >= MaxRouteSeries)
+                        {
+                            Volatile.Write(ref _nextRetirementSlice, slice + 1);
                             return;
+                        }
                     }
                     window = new Window();
                     _routes[key] = window;
@@ -79,9 +88,7 @@ public sealed class ProxyTrafficMetrics
         var result = new List<ProxyRouteWindow>();
         foreach (var (key, window) in _routes)
         {
-            var stats = new ProxyWindowStats();
-            window.Accumulate(now, stats);
-            if (stats.Count != 0)
+            if (window.ReadActive(now) is { } stats)
                 result.Add(new ProxyRouteWindow(key.Route, key.Cluster, stats));
         }
         return result;
@@ -119,6 +126,19 @@ public sealed class ProxyTrafficMetrics
                 foreach (var slice in _slices)
                     if (slice is not null && slice.Epoch <= now && slice.Epoch > now - SliceCount)
                         target.Merge(slice.Stats);
+            }
+        }
+
+        internal ProxyWindowStats? ReadActive(long now)
+        {
+            lock (_gate)
+            {
+                if (_latest <= now - SliceCount) return null;
+                ProxyWindowStats? result = null;
+                foreach (var slice in _slices)
+                    if (slice is not null && slice.Epoch <= now && slice.Epoch > now - SliceCount)
+                        (result ??= new ProxyWindowStats()).Merge(slice.Stats);
+                return result;
             }
         }
 

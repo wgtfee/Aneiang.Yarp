@@ -1,43 +1,28 @@
-using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
+using System.Diagnostics;
 using Aneiang.Yarp.Dashboard.Infrastructure;
 using Aneiang.Yarp.Dashboard.Infrastructure.Middleware;
 using Aneiang.Yarp.Dashboard.Infrastructure.Plugin;
 using Aneiang.Yarp.Dashboard.Infrastructure.State;
-using System.Buffers;
-using Aneiang.Yarp.Dashboard.Modules.CircuitBreaker.Middleware;
 using Aneiang.Yarp.Services;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 using Microsoft.IO;
 using Yarp.ReverseProxy.Configuration;
+using Yarp.ReverseProxy.Forwarder;
 using Yarp.ReverseProxy.Model;
-using Yarp.ReverseProxy.Health;
 
 namespace Aneiang.Yarp.Dashboard.Modules.Retry.Middleware;
 
-/// <summary>
-/// Request retry middleware for failed proxy requests.
-/// Retries 502/503/504 responses with exponential backoff + jitter.
-/// Supports cross-destination retry and circuit-breaker awareness.
-/// 
-/// Memory optimization (v2.4): Uses RecyclableMemoryStream for request/response
-/// body buffering in retry loop — eliminates LOH fragmentation from repeated
-/// MemoryStream allocations. Also fixes ArrayPool.Rent + .ToArray() contradiction
-/// by storing the pooled buffer directly with a length marker.
-/// </summary>
+/// <summary>Retries expressly enabled routes only while the original response is uncommitted.</summary>
 public sealed class RequestRetryMiddleware : GatewayMiddlewareBase
 {
+    private const int MaxReplayRequestBytes = 1024 * 1024;
     private readonly ILogger<RequestRetryMiddleware> _logger;
     private readonly RetryOptions _options;
-    private readonly IDynamicYarpConfigService? _yarpConfig;
-    private readonly RecyclableMemoryStreamManager _memoryStreamManager;
     private readonly ICircuitStateStore _circuitStore;
-
-
-    private static readonly HashSet<string> NonIdempotentMethods = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "POST", "PATCH", "PUT", "DELETE"
-    };
 
     public RequestRetryMiddleware(
         RequestDelegate next,
@@ -52,381 +37,154 @@ public sealed class RequestRetryMiddleware : GatewayMiddlewareBase
     {
         _logger = logger;
         _options = options.Value;
-        _memoryStreamManager = memoryStreamManager;
         _circuitStore = circuitStore;
-        _yarpConfig = yarpConfig;
     }
 
     public async Task InvokeAsync(HttpContext context)
     {
-        if (IsDashboardRequest(context))
+        var feature = context.Features.Get<IReverseProxyFeature>();
+        var route = feature?.Route?.Config;
+        if (IsDashboardRequest(context) || !IsPluginEnabled("request-retry") ||
+            route is null || !GetBool(route, "Enabled", false))
         {
             await Next(context);
             return;
         }
-
-        if (!IsPluginEnabled("request-retry"))
-        {
-            await Next(context);
-            return;
-        }
-
-        var proxyFeature = context.Features.Get<IReverseProxyFeature>();
-        var routeConfig = proxyFeature?.Route?.Config;
-        var clusterId = routeConfig?.ClusterId;
-
-        if (routeConfig == null || !IsRetryEnabled(routeConfig))
-        {
-            await Next(context);
-            return;
-        }
-
-        var maxRetries = GetMaxRetries(routeConfig);
-        var useDifferentDestination = IsUseDifferentDestination(routeConfig);
-        var retryStatusCodes = GetRetryStatusCodes(routeConfig);
-        var retryNonIdempotent = IsRetryNonIdempotentEnabled(routeConfig);
-        var backoffBaseMs = GetBackoffBaseMs(routeConfig);
-        var jitterMs = GetJitterMs(routeConfig);
-
-        if (!retryNonIdempotent && NonIdempotentMethods.Contains(context.Request.Method))
-        {
-            await Next(context);
-            return;
-        }
-
-        // Read and buffer the request body once — pooled buffer stored for retry loop reuse
-        context.Request.EnableBuffering();
-        var requestBodyResult = await ReadRequestBodyPooledAsync(context.Request);
-        byte[]? requestBodyBuffer = requestBodyResult.Buffer;
-        int requestBodyLength = requestBodyResult.Length;
-
-        int attempt = 0;
-        int? lastStatusCode = null;
-        DestinationState? markedUnhealthyDest = null;
-        var originalHealthState = DestinationHealth.Unknown;
-
+        var options = GetEffectiveOptions(route);
+        var clusterId = route.ClusterId;
+        var candidates = feature!.AvailableDestinations;
         try
         {
-            while (attempt <= maxRetries)
-            {
-                // Check circuit breaker before retry
-                if (attempt > 0 && !string.IsNullOrEmpty(clusterId))
+            await ExecuteAsync(context, Next, options,
+                () => !string.IsNullOrEmpty(clusterId) &&
+                    _circuitStore.IsCircuitOpen(clusterId, clusterUid: ResolveClusterUid(clusterId)),
+                attempt =>
                 {
-                    if (_circuitStore.IsCircuitOpen(clusterId, clusterUid: ResolveClusterUid(clusterId)))
+                    if (options.UseDifferentDestination && feature.ProxiedDestination is { } previous)
                     {
-                        _logger.LogDebug("Circuit breaker is open, skipping retry");
-                        break;
+                        var alternative = candidates.Where(destination => destination != previous).ToArray();
+                        if (alternative.Length > 0)
+                            feature.AvailableDestinations = alternative;
                     }
-                }
-
-                // Restore request body from pooled buffer for each retry attempt
-                if (requestBodyBuffer != null)
-                {
-                    context.Request.Body = new MemoryStream(requestBodyBuffer, 0, requestBodyLength, writable: false);
-                    context.Request.ContentLength = requestBodyLength;
-                }
-
-                var originalResponseBody = context.Response.Body;
-                using var responseStream = _memoryStreamManager.GetStream("RequestRetry-ResponseBody");
-                context.Response.Body = responseStream;
-
-                try
-                {
-                    await Next(context);
-                }
-                finally
-                {
-                    responseStream.Seek(0, SeekOrigin.Begin);
-                }
-
-                lastStatusCode = context.Response.StatusCode;
-
-                if (attempt < maxRetries && retryStatusCodes.Contains(context.Response.StatusCode))
-                {
-                    attempt++;
-                    var baseDelay = backoffBaseMs * (int)Math.Pow(2, attempt - 1);
-                    var jitter = Random.Shared.Next(0, jitterMs);
-                    var delayMs = baseDelay + jitter;
-
-                    _logger.LogWarning(
-                        "Retry {Attempt}/{MaxRetries} for {Method} {Path} (status {StatusCode}, delay {Delay}ms)",
-                        attempt, maxRetries, context.Request.Method, context.Request.Path,
-                        context.Response.StatusCode, delayMs);
-
-                    context.Response.Body = originalResponseBody;
-                    context.Response.StatusCode = 200;
-                    context.Response.Headers.Clear();
-
-                    // F2 fix: When useDifferentDestination is enabled, temporarily mark the current
-                    // destination as Unhealthy so YARP's load balancer picks a different one on retry.
-                    if (useDifferentDestination && markedUnhealthyDest == null)
-                    {
-                        var proxyFeat = context.Features.Get<IReverseProxyFeature>();
-                        var destState = proxyFeat?.ProxiedDestination;
-                        var cluster = proxyFeat?.Route?.Cluster;
-                        if (destState != null && cluster?.DestinationsState?.AllDestinations != null)
-                        {
-                            bool otherHealthy = false;
-                            foreach (var d in cluster.DestinationsState.AllDestinations)
-                            {
-                                if (d != destState && d.Health.Active != DestinationHealth.Unhealthy)
-                                {
-                                    otherHealthy = true;
-                                    break;
-                                }
-                            }
-                            if (otherHealthy)
-                            {
-                                markedUnhealthyDest = destState;
-                                originalHealthState = destState.Health.Active;
-                                destState.Health.Active = DestinationHealth.Unhealthy;
-                                _logger.LogDebug(
-                                    "Retry: marking destination '{DestId}' as Unhealthy for cross-destination retry",
-                                    destState.DestinationId);
-                            }
-                        }
-                    }
-
-                    try
-                    {
-                        await Task.Delay(delayMs, context.RequestAborted);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        _logger.LogDebug("Retry cancelled by client disconnect for {Method} {Path}",
-                            context.Request.Method, context.Request.Path);
-                        break;
-                    }
-                    continue;
-                }
-
-                responseStream.Seek(0, SeekOrigin.Begin);
-                await responseStream.CopyToAsync(originalResponseBody);
-                context.Response.Body = originalResponseBody;
-
-                if (attempt > 0)
-                {
-                    _logger.LogInformation(
-                        "Request succeeded on attempt {Attempt} for {Method} {Path} (status {StatusCode})",
-                        attempt + 1, context.Request.Method, context.Request.Path, context.Response.StatusCode);
-                }
-
-                break;
-            }
+                    _logger.LogDebug("Retry {Attempt}/{MaxRetries} for route {RouteId}",
+                        attempt, options.DefaultMaxRetries, route.RouteId);
+                });
         }
         finally
         {
-            // Return the ArrayPool buffer to the pool (BUG-3 fix)
-            if (requestBodyBuffer != null)
-                ArrayPool<byte>.Shared.Return(requestBodyBuffer);
+            if (options.UseDifferentDestination && !ReferenceEquals(feature.AvailableDestinations, candidates))
+                feature.AvailableDestinations = candidates;
+        }
+    }
 
-            // Restore destination health if it was temporarily marked Unhealthy for cross-destination retry
-            if (markedUnhealthyDest != null)
+    // No response buffering: Kestrel's HasStarted is the response commitment boundary.
+    internal static async Task ExecuteAsync(HttpContext context, RequestDelegate next, RetryOptions options,
+        Func<bool> isCircuitOpen, Action<int>? beforeRetry = null)
+    {
+        var request = context.Request;
+        var response = context.Response;
+        var safeRead = HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) ||
+            HttpMethods.IsOptions(request.Method);
+        var mayHaveBody = context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody ??
+            (request.ContentLength > 0 || request.Headers.ContainsKey("Transfer-Encoding"));
+
+        if (options.DefaultMaxRetries <= 0 || (!safeRead && !options.RetryNonIdempotent) ||
+            (mayHaveBody && (request.ContentLength is null or <= 0 or > MaxReplayRequestBytes)) ||
+            IsStreaming(context))
+        {
+            await next(context);
+            return;
+        }
+
+        if (mayHaveBody)
+            request.EnableBuffering(bufferThreshold: 64 * 1024, bufferLimit: MaxReplayRequestBytes);
+        var requestStart = mayHaveBody ? request.Body.Position : 0;
+        var initialHeaders = response.Headers.ToArray();
+        var initialStatus = response.StatusCode;
+        var start = Stopwatch.GetTimestamp();
+        var retryWindow = TimeSpan.FromSeconds(options.TimeoutSeconds);
+
+        for (var attempt = 0; ; attempt++)
+        {
+            await next(context);
+            if (attempt >= options.DefaultMaxRetries || response.HasStarted ||
+                response.StatusCode < 400 || !options.DefaultRetryStatusCodes.Contains(response.StatusCode) ||
+                context.RequestAborted.IsCancellationRequested || isCircuitOpen())
+                return;
+
+            var delay = TimeSpan.FromMilliseconds((options.BackoffBaseMs << attempt) +
+                Random.Shared.Next(options.BackoffJitterMs));
+            if (Stopwatch.GetElapsedTime(start) + delay >= retryWindow)
+                return;
+
+            try
             {
-                markedUnhealthyDest.Health.Active = originalHealthState;
-                _logger.LogDebug(
-                    "Retry: restored destination '{DestId}' health to {Health}",
-                    markedUnhealthyDest.DestinationId, originalHealthState);
+                await Task.Delay(delay, context.RequestAborted);
             }
-        }
-
-        if (attempt > 0)
-        {
-            context.Response.Headers["X-Retry-Count"] = attempt.ToString();
-        }
-    }
-
-    /// <summary>Maximum request body size for retry buffering. Prevents OOM from large uploads.</summary>
-    private const int MaxRetryBodySizeBytes = 1024 * 1024; // 1MB hard limit
-
-
-    /// <summary>
-    /// Read request body into a pooled buffer, returning the buffer and length directly.
-    /// Memory optimization (v2.4): No .ToArray() — stores pooled buffer + length marker.
-    /// The buffer is NOT returned to the pool during retry; it's reused for each attempt.
-    /// It will be GC'd naturally after the retry loop completes (acceptable trade-off for correctness).
-    /// </summary>
-    private async Task<RequestBodyBuffer> ReadRequestBodyPooledAsync(HttpRequest request)
-    {
-        if (request.ContentLength is null or 0)
-            return default;
-
-        // Hard size limit — prevents OOM on multi-GB uploads
-        if (request.ContentLength > MaxRetryBodySizeBytes)
-        {
-            _logger.LogDebug("Request body ({Size} bytes) exceeds retry buffer limit ({Limit} bytes), skipping retry",
-                request.ContentLength, MaxRetryBodySizeBytes);
-            return default;
-        }
-
-        request.Body.Position = 0;
-        var pool = ArrayPool<byte>.Shared;
-        var buffer = pool.Rent((int)request.ContentLength);
-        try
-        {
-            int read = 0;
-            int bytesRead;
-            while ((bytesRead = await request.Body.ReadAsync(buffer.AsMemory(read, (int)request.ContentLength - read))) > 0)
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
             {
-                read += bytesRead;
-                if (read > MaxRetryBodySizeBytes) break;
+                return;
             }
-            // Reset position for downstream middleware
-            request.Body.Position = 0;
-            return new RequestBodyBuffer(buffer, read);
-        }
-        catch
-        {
-            // On error, return buffer to pool
-            pool.Return(buffer);
-            throw;
-        }
-    }
 
-    /// <summary>
-    /// Lightweight struct to carry pooled buffer + length (avoids async out parameter limitation).
-    /// </summary>
-    private readonly struct RequestBodyBuffer
-    {
-        public readonly byte[]? Buffer;
-        public readonly int Length;
+            // Retain the last response if there is no next attempt, including a circuit
+            // that opened during backoff or an elapsed retry budget.
+            if (context.RequestAborted.IsCancellationRequested || response.HasStarted ||
+                isCircuitOpen() || Stopwatch.GetElapsedTime(start) >= retryWindow)
+                return;
 
-        public RequestBodyBuffer(byte[]? buffer, int length)
-        {
-            Buffer = buffer;
-            Length = length;
+            if (mayHaveBody)
+                request.Body.Position = requestStart;
+            beforeRetry?.Invoke(attempt + 1);
+            response.StatusCode = initialStatus;
+            response.Headers.Clear();
+            foreach (KeyValuePair<string, StringValues> header in initialHeaders)
+                response.Headers[header.Key] = header.Value;
+            response.Headers["X-Retry-Count"] = (attempt + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            context.Features.Set<IForwarderErrorFeature>(null);
         }
     }
 
-    private static bool IsRetryEnabled(RouteConfig routeConfig)
+    private static bool IsStreaming(HttpContext context)
     {
-        if (routeConfig.Metadata != null &&
-            routeConfig.Metadata.TryGetValue("Retry:Enabled", out var enabled) &&
-            bool.TryParse(enabled, out var isEnabled))
-        {
-            return isEnabled;
-        }
-        return false;
+        var request = context.Request;
+        return context.WebSockets.IsWebSocketRequest ||
+            request.Headers.ContainsKey("Upgrade") || request.Headers.ContainsKey("Range") ||
+            request.Headers.Accept.Any(value => value?.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase) == true) ||
+            request.ContentType?.StartsWith("application/grpc", StringComparison.OrdinalIgnoreCase) == true;
     }
 
-    private RetryOptions GetEffectiveOptions(RouteConfig routeConfig)
+    private RetryOptions GetEffectiveOptions(RouteConfig route)
     {
-        var meta = routeConfig.Metadata;
-        var options = new RetryOptions
+        var statusCodes = _options.DefaultRetryStatusCodes;
+        if (GetValue(route, "RetryOnStatusCodes") is { } configuredCodes)
         {
-            Enabled = _options.Enabled,
-            DefaultMaxRetries = _options.DefaultMaxRetries,
-            BackoffBaseMs = _options.BackoffBaseMs,
-            BackoffJitterMs = _options.BackoffJitterMs,
-            TimeoutSeconds = _options.TimeoutSeconds,
-            UseDifferentDestination = _options.UseDifferentDestination,
-            RetryNonIdempotent = _options.RetryNonIdempotent,
-            DefaultRetryStatusCodes = _options.DefaultRetryStatusCodes
+            var parsed = configuredCodes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(code => int.TryParse(code, out var status) ? status : 0)
+                .Where(status => status is >= 400 and <= 599)
+                .Distinct()
+                .ToList();
+            if (parsed.Count > 0)
+                statusCodes = parsed;
+        }
+
+        return new RetryOptions
+        {
+            DefaultMaxRetries = GetInt(route, "MaxRetries", _options.DefaultMaxRetries, 0, 5),
+            BackoffBaseMs = GetInt(route, "BackoffBaseMs", _options.BackoffBaseMs, 0, 5000),
+            BackoffJitterMs = GetInt(route, "BackoffJitterMs", _options.BackoffJitterMs, 0, 1000),
+            TimeoutSeconds = GetInt(route, "TimeoutSeconds", _options.TimeoutSeconds, 1, 300),
+            UseDifferentDestination = GetBool(route, "UseDifferentDestination", _options.UseDifferentDestination),
+            RetryNonIdempotent = GetBool(route, "RetryNonIdempotent", _options.RetryNonIdempotent),
+            DefaultRetryStatusCodes = statusCodes
         };
-
-        if (meta == null)
-            return options;
-
-        if (meta.TryGetValue("Retry:MaxRetries", out var max) && int.TryParse(max, out var maxRetries))
-            options.DefaultMaxRetries = Math.Clamp(maxRetries, 0, 5);
-
-        if (meta.TryGetValue("Retry:BackoffBaseMs", out var baseMs) && int.TryParse(baseMs, out var b))
-            options.BackoffBaseMs = b;
-
-        if (meta.TryGetValue("Retry:BackoffJitterMs", out var j) && int.TryParse(j, out var jitter))
-            options.BackoffJitterMs = jitter;
-
-        if (meta.TryGetValue("Retry:TimeoutSeconds", out var t) && int.TryParse(t, out var timeout))
-            options.TimeoutSeconds = timeout;
-
-        if (meta.TryGetValue("Retry:UseDifferentDestination", out var diff) && bool.TryParse(diff, out var useDiff))
-            options.UseDifferentDestination = useDiff;
-
-        if (meta.TryGetValue("Retry:RetryNonIdempotent", out var nonIdemp) && bool.TryParse(nonIdemp, out var ri))
-            options.RetryNonIdempotent = ri;
-
-        return options;
     }
 
-    private static int GetMaxRetries(RouteConfig routeConfig)
-    {
-        if (routeConfig.Metadata != null &&
-            routeConfig.Metadata.TryGetValue("Retry:MaxRetries", out var max) &&
-            int.TryParse(max, out var maxRetries))
-        {
-            return Math.Clamp(maxRetries, 0, 5);
-        }
-        return 2;
-    }
+    private static string? GetValue(RouteConfig route, string name) =>
+        route.Metadata is { } metadata && metadata.TryGetValue($"Retry:{name}", out var value) ? value : null;
 
-    private static int GetBackoffBaseMs(RouteConfig routeConfig)
-    {
-        if (routeConfig.Metadata != null &&
-            routeConfig.Metadata.TryGetValue("Retry:BackoffBaseMs", out var baseMs) &&
-            int.TryParse(baseMs, out var b))
-        {
-            return b;
-        }
-        return 100;
-    }
+    private static bool GetBool(RouteConfig route, string name, bool fallback) =>
+        bool.TryParse(GetValue(route, name), out var value) ? value : fallback;
 
-    private static int GetJitterMs(RouteConfig routeConfig)
-    {
-        if (routeConfig.Metadata != null &&
-            routeConfig.Metadata.TryGetValue("Retry:BackoffJitterMs", out var j) &&
-            int.TryParse(j, out var jitter))
-        {
-            return jitter;
-        }
-        return 50;
-    }
-
-    private static int GetRetryTimeout(RouteConfig routeConfig)
-    {
-        if (routeConfig.Metadata != null &&
-            routeConfig.Metadata.TryGetValue("Retry:TimeoutSeconds", out var t) &&
-            int.TryParse(t, out var timeout))
-        {
-            return timeout;
-        }
-        return 30;
-    }
-
-    private static bool IsUseDifferentDestination(RouteConfig routeConfig)
-    {
-        if (routeConfig.Metadata != null &&
-            routeConfig.Metadata.TryGetValue("Retry:UseDifferentDestination", out var val) &&
-            bool.TryParse(val, out var enabled))
-        {
-            return enabled;
-        }
-        return false;
-    }
-
-    private static HashSet<int> GetRetryStatusCodes(RouteConfig routeConfig)
-    {
-        if (routeConfig.Metadata != null &&
-            routeConfig.Metadata.TryGetValue("Retry:RetryOnStatusCodes", out var codes))
-        {
-            var set = new HashSet<int>();
-            foreach (var code in codes.Split(',', StringSplitOptions.RemoveEmptyEntries))
-            {
-                if (int.TryParse(code.Trim(), out var c))
-                    set.Add(c);
-            }
-            return set.Count > 0 ? set : new HashSet<int> { 502, 503, 504 };
-        }
-        return new HashSet<int> { 502, 503, 504 };
-    }
-
-    private static bool IsRetryNonIdempotentEnabled(RouteConfig routeConfig)
-    {
-        if (routeConfig.Metadata != null &&
-            routeConfig.Metadata.TryGetValue("Retry:RetryNonIdempotent", out var val) &&
-            bool.TryParse(val, out var enabled))
-        {
-            return enabled;
-        }
-        return false;
-    }
+    private static int GetInt(RouteConfig route, string name, int fallback, int min, int max) =>
+        Math.Clamp(int.TryParse(GetValue(route, name), out var value) ? value : fallback, min, max);
 }

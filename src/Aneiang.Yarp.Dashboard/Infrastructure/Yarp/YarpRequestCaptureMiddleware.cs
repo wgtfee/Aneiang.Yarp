@@ -102,23 +102,20 @@ public sealed class YarpRequestCaptureMiddleware
 
             var requestHeaders = _sanitizer.SanitizeHeaders(context.Request.Headers);
             var responseHeaders = _sanitizer.SanitizeHeaders(context.Response.Headers);
-            var requestText = _sanitizer.TruncateText(_sanitizer.SanitizeJsonBody(requestBody), out var requestTruncated);
 
             var capturedResponse = responseBodyStream is { WasTruncated: false } &&
                 ProxyLogBodyReader.IsResponseBodyCaptureSafe(context.Response)
                 ? await ProxyLogBodyReader.ReadStreamAsync(responseBodyStream.CapturedBody, _maxBodyBufferBytes)
                 : null;
-            var responseText = _sanitizer.TruncateText(_sanitizer.SanitizeJsonBody(capturedResponse), out var responseTruncated);
 
             var downstreamBody = ProxyLogBodyReader.GetDownstreamBody(context);
-            var downstreamText = _sanitizer.TruncateText(_sanitizer.SanitizeJsonBody(downstreamBody), out var downstreamTruncated);
 
             _capture.CaptureLogEntry(
                 context, proxyFeature, upstreamPath, routeId, clusterId,
                 timestamp, stopwatch.Elapsed,
-                requestHeaders, requestText, requestTruncated,
-                responseText, responseTruncated || responseBodyStream?.WasTruncated == true, responseHeaders,
-                downstreamText, downstreamTruncated);
+                requestHeaders, requestBody, false,
+                capturedResponse, responseBodyStream?.WasTruncated == true, responseHeaders,
+                downstreamBody, false);
         }
         finally
         {

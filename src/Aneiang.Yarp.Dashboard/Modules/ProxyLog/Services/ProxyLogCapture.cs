@@ -39,10 +39,12 @@ public interface IProxyLogCapture
 public sealed class ProxyLogCapture : IProxyLogCapture
 {
     private readonly IProxyLogStore _store;
+    private readonly LogSanitizer _sanitizer;
 
     public ProxyLogCapture(IProxyLogStore store, LogSanitizer sanitizer)
     {
         _store = store;
+        _sanitizer = sanitizer;
     }
 
     public void CaptureLogEntry(
@@ -63,6 +65,13 @@ public sealed class ProxyLogCapture : IProxyLogCapture
         bool downstreamTruncated)
     {
         var traceId = Activity.Current?.TraceId.ToString() ?? Guid.NewGuid().ToString("N");
+        var queryIndex = upstreamPath.IndexOf('?');
+        if (queryIndex >= 0)
+            upstreamPath = upstreamPath[..queryIndex];
+
+        requestBody = _sanitizer.TruncateText(_sanitizer.SanitizeJsonBody(requestBody), out var requestTrimmed);
+        responseBodyText = _sanitizer.TruncateText(_sanitizer.SanitizeJsonBody(responseBodyText), out var responseTrimmed);
+        downstreamText = _sanitizer.TruncateText(_sanitizer.SanitizeJsonBody(downstreamText), out var downstreamTrimmed);
 
         // ProxyRequest entry
         _store.Add(new LogEntry
@@ -76,7 +85,7 @@ public sealed class ProxyLogCapture : IProxyLogCapture
             UpstreamPath = upstreamPath,
             RequestHeaders = requestHeaders,
             RequestBody = requestBody,
-            RequestBodyTruncated = requestBodyTruncated
+            RequestBodyTruncated = requestBodyTruncated || requestTrimmed
         });
 
         // ProxyResponse entry
@@ -98,12 +107,12 @@ public sealed class ProxyLogCapture : IProxyLogCapture
             DownstreamUrl = downstreamUrl,
             DownstreamMethod = downstreamMethod,
             DownstreamBody = downstreamText,
-            DownstreamBodyTruncated = downstreamTruncated,
+            DownstreamBodyTruncated = downstreamTruncated || downstreamTrimmed,
             StatusCode = context.Response.StatusCode,
             ElapsedMs = elapsed.TotalMilliseconds,
             ResponseHeaders = responseHeaders,
             ResponseBody = responseBodyText,
-            ResponseBodyTruncated = responseTruncated
+            ResponseBodyTruncated = responseTruncated || responseTrimmed
         });
     }
 
