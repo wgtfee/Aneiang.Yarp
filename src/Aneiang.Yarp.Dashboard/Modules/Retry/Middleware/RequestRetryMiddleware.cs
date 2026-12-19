@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Aneiang.Yarp.Dashboard.Infrastructure;
 using Aneiang.Yarp.Dashboard.Infrastructure.Middleware;
 using Aneiang.Yarp.Dashboard.Infrastructure.Plugin;
@@ -23,6 +24,8 @@ public sealed class RequestRetryMiddleware : GatewayMiddlewareBase
     private readonly ILogger<RequestRetryMiddleware> _logger;
     private readonly RetryOptions _options;
     private readonly ICircuitStateStore _circuitStore;
+    private readonly ConditionalWeakTable<RouteConfig, RetryOptions> _routeOptions = new();
+    private readonly ConditionalWeakTable<RouteConfig, RetryOptions>.CreateValueCallback _parseRouteOptions;
 
     public RequestRetryMiddleware(
         RequestDelegate next,
@@ -38,6 +41,7 @@ public sealed class RequestRetryMiddleware : GatewayMiddlewareBase
         _logger = logger;
         _options = options.Value;
         _circuitStore = circuitStore;
+        _parseRouteOptions = ParseRouteOptions;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -45,7 +49,8 @@ public sealed class RequestRetryMiddleware : GatewayMiddlewareBase
         var feature = context.Features.Get<IReverseProxyFeature>();
         var route = feature?.Route?.Config;
         if (IsDashboardRequest(context) || !IsPluginEnabled("request-retry") ||
-            route is null || !GetBool(route, "Enabled", false))
+            route?.Metadata is not { } metadata || !metadata.TryGetValue("Retry:Enabled", out var rawEnabled) ||
+            !bool.TryParse(rawEnabled, out var enabled) || !enabled)
         {
             await Next(context);
             return;
@@ -153,9 +158,14 @@ public sealed class RequestRetryMiddleware : GatewayMiddlewareBase
             request.ContentType?.StartsWith("application/grpc", StringComparison.OrdinalIgnoreCase) == true;
     }
 
-    private RetryOptions GetEffectiveOptions(RouteConfig route)
+    private RetryOptions GetEffectiveOptions(RouteConfig route) =>
+        // The publisher replaces RouteConfig and its policy metadata together on reload.
+        // Do not cache by RouteId: the same ID can acquire a different policy.
+        _routeOptions.GetValue(route, _parseRouteOptions);
+
+    private RetryOptions ParseRouteOptions(RouteConfig route)
     {
-        var statusCodes = _options.DefaultRetryStatusCodes;
+        var statusCodes = new List<int>(_options.DefaultRetryStatusCodes);
         if (GetValue(route, "RetryOnStatusCodes") is { } configuredCodes)
         {
             var parsed = configuredCodes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
