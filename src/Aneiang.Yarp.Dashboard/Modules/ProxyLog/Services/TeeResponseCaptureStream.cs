@@ -20,6 +20,7 @@ public sealed class TeeResponseCaptureStream : Stream
     }
 
     public Stream CapturedBody { get; }
+    internal bool WasTruncated { get; private set; }
 
     public override bool CanRead => false;
     public override bool CanSeek => false;
@@ -59,10 +60,12 @@ public sealed class TeeResponseCaptureStream : Stream
 
     private void Capture(ReadOnlySpan<byte> buffer)
     {
-        if (_capturedBytes >= _limitBytes || buffer.Length == 0)
+        var remaining = _limitBytes - _capturedBytes;
+        if (buffer.Length > remaining)
+            WasTruncated = true;
+        if (remaining == 0 || buffer.Length == 0)
             return;
 
-        var remaining = _limitBytes - _capturedBytes;
         var bytesToCapture = Math.Min(remaining, buffer.Length);
         CapturedBody.Write(buffer[..bytesToCapture]);
         _capturedBytes += bytesToCapture;

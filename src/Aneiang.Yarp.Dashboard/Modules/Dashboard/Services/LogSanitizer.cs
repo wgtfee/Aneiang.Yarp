@@ -1,4 +1,3 @@
-using Aneiang.Yarp.Dashboard.Infrastructure.Performance;
 using Aneiang.Yarp.Dashboard.Infrastructure;
 using Aneiang.Yarp.Dashboard.Modules.ProxyLog.Models;
 using Microsoft.AspNetCore.Http;
@@ -16,26 +15,21 @@ public sealed class LogSanitizer
 {
     private static readonly HashSet<string> _defaultHeaderBlacklist = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Authorization", "Cookie", "Set-Cookie", "X-Api-Key", "X-Auth-Token"
+        "Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie",
+        "X-Api-Key", "X-Auth-Token", "Location", "Content-Location", "Referer", "Link", "Refresh"
     };
 
     private static readonly HashSet<string> _defaultJsonFieldSanitizeList = new(StringComparer.OrdinalIgnoreCase)
     {
-        "password", "token", "secret", "apikey", "api-key", "access_token", "refresh_token"
-    };
-
-    // Reuse JsonSerializerOptions instance to avoid allocations
-    private static readonly JsonSerializerOptions _jsonOptions = new()
-    {
-        WriteIndented = false
+        "password", "token", "secret", "apikey", "api-key", "access_token", "refresh_token",
+        "accessToken", "refreshToken", "clientSecret", "client_secret", "id_token", "idToken",
+        "authorization", "credential", "cookie", "sessionId", "session_id", "private_key"
     };
 
     // Cached options values to avoid repeated property access
     private readonly int _maxBodyLength;
     private readonly HashSet<string> _headerBlacklist;
     private readonly HashSet<string> _jsonFieldSanitizeList;
-    private readonly HashSet<string>? _queryBlacklist; // Cached to avoid creating on each call
-    private readonly bool _hasQueryBlacklist;
 
     /// <summary>
     /// Initializes a new instance of LogSanitizer.
@@ -47,22 +41,13 @@ public sealed class LogSanitizer
         var opt = options.Value;
         _maxBodyLength = opt.LogMaxBodyLength;
 
-        // Build header blacklist - merged default + custom
-        _headerBlacklist = new HashSet<string>(
-            opt.LogHeaderBlacklist ?? (IEnumerable<string>)_defaultHeaderBlacklist,
-            StringComparer.OrdinalIgnoreCase);
+        _headerBlacklist = new HashSet<string>(_defaultHeaderBlacklist, StringComparer.OrdinalIgnoreCase);
+        if (opt.LogHeaderBlacklist is not null)
+            _headerBlacklist.UnionWith(opt.LogHeaderBlacklist);
 
-        // Build JSON field sanitize list - merged default + custom
-        _jsonFieldSanitizeList = new HashSet<string>(
-            opt.LogJsonFieldSanitizeList ?? (IEnumerable<string>)_defaultJsonFieldSanitizeList,
-            StringComparer.OrdinalIgnoreCase);
-
-        // Cache query blacklist to avoid rebuilding on every SanitizeQueryString call
-        if (opt.LogQueryBlacklist != null && opt.LogQueryBlacklist.Count > 0)
-        {
-            _queryBlacklist = new HashSet<string>(opt.LogQueryBlacklist, StringComparer.OrdinalIgnoreCase);
-            _hasQueryBlacklist = true;
-        }
+        _jsonFieldSanitizeList = new HashSet<string>(_defaultJsonFieldSanitizeList, StringComparer.OrdinalIgnoreCase);
+        if (opt.LogJsonFieldSanitizeList is not null)
+            _jsonFieldSanitizeList.UnionWith(opt.LogJsonFieldSanitizeList);
     }
 
     /// <summary>
@@ -90,58 +75,18 @@ public sealed class LogSanitizer
         return sanitized;
     }
 
-    /// <summary>
-    /// Sanitizes query string by removing blacklisted parameters.
-    /// Uses cached blacklist for optimal performance.
-    /// </summary>
-    /// <param name="queryString">Original query string.</param>
-    /// <returns>Sanitized query string.</returns>
-    public string? SanitizeQueryString(string? queryString)
+    /// <summary>Query strings are omitted from proxy logs, including unknown fields.</summary>
+    public string? SanitizeQueryString(string? queryString) => string.IsNullOrEmpty(queryString) ? queryString : null;
+
+    // Keep the destination address useful for diagnostics without persisting credentials, queries, or fragments.
+    internal static string? SanitizeDownstreamUrl(string? value)
     {
-        if (string.IsNullOrEmpty(queryString))
-            return queryString;
-
-        if (!_hasQueryBlacklist)
-            return queryString;
-
-        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(queryString);
-        if (query.Count == 0)
-            return queryString;
-
-        // Pre-allocate with expected capacity
-        var sanitized = new Dictionary<string, string>(query.Count);
-        foreach (var param in query)
-        {
-            sanitized[param.Key] = _queryBlacklist!.Contains(param.Key)
-                ? "***REDACTED***"
-                : param.Value.ToString();
-        }
-
-        // Use pooled StringBuilder for efficient string concatenation
-        var sb = PooledStringBuilder.Rent();
-        try
-        {
-            sb.Append('?');
-            var first = true;
-            foreach (var kvp in sanitized)
-            {
-                if (!first) sb.Append('&');
-                sb.Append(kvp.Key).Append('=').Append(kvp.Value);
-                first = false;
-            }
-            return sb.ToString();
-        }
-        finally
-        {
-            PooledStringBuilder.Return(sb);
-        }
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+            return uri.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped);
+        return null;
     }
 
-    /// <summary>
-    /// Sanitizes JSON body by masking sensitive fields.
-    /// </summary>
-    /// <param name="body">Original JSON body.</param>
-    /// <returns>Sanitized JSON body.</returns>
+    /// <summary>Sanitize complete structured JSON. Omit bodies that cannot be safely processed.</summary>
     public string? SanitizeJsonBody(string? body)
     {
         if (string.IsNullOrEmpty(body))
@@ -150,13 +95,19 @@ public sealed class LogSanitizer
         try
         {
             using var doc = JsonDocument.Parse(body);
-            var sanitized = SanitizeJsonElement(doc.RootElement);
-            return JsonSerializer.Serialize(sanitized, _jsonOptions);
+            if (doc.RootElement.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array))
+                return null;
+
+            var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+            using var writer = new Utf8JsonWriter(buffer);
+            WriteSanitizedJson(writer, doc.RootElement);
+            writer.Flush();
+            return System.Text.Encoding.UTF8.GetString(buffer.WrittenSpan);
         }
         catch (JsonException)
         {
-            // If not valid JSON, return as-is
-            return body;
+            // Invalid or partial input is never recorded verbatim.
+            return null;
         }
     }
 
@@ -180,56 +131,31 @@ public sealed class LogSanitizer
         return text.Substring(0, _maxBodyLength) + "\n... [TRUNCATED]";
     }
 
-    /// <summary>
-    /// Recursively sanitizes JSON element.
-    /// </summary>
-    private object? SanitizeJsonElement(JsonElement element)
+    private void WriteSanitizedJson(Utf8JsonWriter writer, JsonElement element)
     {
-        return element.ValueKind switch
+        if (element.ValueKind == JsonValueKind.Object)
         {
-            JsonValueKind.Object => SanitizeJsonObject(element),
-            JsonValueKind.Array => SanitizeJsonArray(element),
-            JsonValueKind.String => element.GetString(),
-            JsonValueKind.Number => element.GetDecimal(),
-            JsonValueKind.True => true,
-            JsonValueKind.False => false,
-            _ => element.GetRawText()
-        };
-    }
-
-    /// <summary>
-    /// Sanitizes JSON array elements.
-    /// </summary>
-    private List<object?> SanitizeJsonArray(JsonElement element)
-    {
-        var array = element.EnumerateArray();
-        var result = new List<object?>();
-        foreach (var item in array)
-        {
-            result.Add(SanitizeJsonElement(item));
-        }
-        return result;
-    }
-
-    /// <summary>
-    /// Sanitizes JSON object by masking sensitive fields.
-    /// </summary>
-    private Dictionary<string, object?> SanitizeJsonObject(JsonElement element)
-    {
-        var result = new Dictionary<string, object?>();
-
-        foreach (var property in element.EnumerateObject())
-        {
-            if (_jsonFieldSanitizeList.Contains(property.Name))
+            writer.WriteStartObject();
+            foreach (var property in element.EnumerateObject())
             {
-                result[property.Name] = "***REDACTED***";
+                writer.WritePropertyName(property.Name);
+                if (_jsonFieldSanitizeList.Contains(property.Name))
+                    writer.WriteStringValue("***REDACTED***");
+                else
+                    WriteSanitizedJson(writer, property.Value);
             }
-            else
-            {
-                result[property.Name] = SanitizeJsonElement(property.Value);
-            }
+            writer.WriteEndObject();
         }
-
-        return result;
+        else if (element.ValueKind == JsonValueKind.Array)
+        {
+            writer.WriteStartArray();
+            foreach (var item in element.EnumerateArray())
+                WriteSanitizedJson(writer, item);
+            writer.WriteEndArray();
+        }
+        else
+        {
+            element.WriteTo(writer);
+        }
     }
 }

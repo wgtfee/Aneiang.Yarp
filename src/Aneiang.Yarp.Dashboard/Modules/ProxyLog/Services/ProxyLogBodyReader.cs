@@ -23,7 +23,7 @@ public static class ProxyLogBodyReader
         if (request.ContentLength > 0 && IsStreamingRequest(request))
             return false;
 
-        return request.HasJsonContentType() || IsTextLikeContentType(request.ContentType);
+        return request.HasJsonContentType();
     }
 
     /// <summary>
@@ -42,7 +42,9 @@ public static class ProxyLogBodyReader
     /// </summary>
     public static bool IsResponseBodyCaptureSafe(HttpResponse response)
     {
-        return !IsTextEventStream(response.ContentType) && IsTextLikeContentType(response.ContentType);
+        return response.ContentType?.Split(';', 2)[0].Trim() is { } type &&
+            (type.Equals("application/json", StringComparison.OrdinalIgnoreCase) ||
+             type.EndsWith("+json", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -54,19 +56,22 @@ public static class ProxyLogBodyReader
             return string.Empty;
 
         if (request.ContentLength > maxBodyBytes)
-            return $"[{request.ContentType}] ({request.ContentLength} bytes) - too large to log";
+            return string.Empty;
 
+        if (!request.Body.CanSeek)
+            request.EnableBuffering(bufferThreshold: Math.Min(maxBodyBytes, 64 * 1024));
         request.Body.Seek(0, SeekOrigin.Begin);
         var buffer = ArrayPool<char>.Shared.Rent(maxBodyBytes);
         try
         {
             using var reader = new StreamReader(request.Body, leaveOpen: true);
-            var read = await reader.ReadAsync(buffer, 0, maxBodyBytes);
-            request.Body.Seek(0, SeekOrigin.Begin);
+            var read = await reader.ReadBlockAsync(buffer.AsMemory(0, maxBodyBytes),
+                request.HttpContext.RequestAborted);
             return new string(buffer, 0, read);
         }
         finally
         {
+            request.Body.Seek(0, SeekOrigin.Begin);
             ArrayPool<char>.Shared.Return(buffer);
         }
     }

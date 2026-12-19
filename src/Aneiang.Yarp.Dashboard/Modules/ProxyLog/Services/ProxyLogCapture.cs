@@ -24,7 +24,7 @@ public interface IProxyLogCapture
         DateTime timestamp,
         TimeSpan elapsed,
         HeaderList? requestHeaders,
-        string requestBody,
+        string? requestBody,
         bool requestBodyTruncated,
         string? responseBodyText,
         bool responseTruncated,
@@ -39,12 +39,10 @@ public interface IProxyLogCapture
 public sealed class ProxyLogCapture : IProxyLogCapture
 {
     private readonly IProxyLogStore _store;
-    private readonly LogSanitizer _sanitizer;
 
     public ProxyLogCapture(IProxyLogStore store, LogSanitizer sanitizer)
     {
         _store = store;
-        _sanitizer = sanitizer;
     }
 
     public void CaptureLogEntry(
@@ -56,7 +54,7 @@ public sealed class ProxyLogCapture : IProxyLogCapture
         DateTime timestamp,
         TimeSpan elapsed,
         HeaderList? requestHeaders,
-        string requestBody,
+        string? requestBody,
         bool requestBodyTruncated,
         string? responseBodyText,
         bool responseTruncated,
@@ -65,12 +63,6 @@ public sealed class ProxyLogCapture : IProxyLogCapture
         bool downstreamTruncated)
     {
         var traceId = Activity.Current?.TraceId.ToString() ?? Guid.NewGuid().ToString("N");
-
-        var sanitizedRequestBody = _sanitizer.SanitizeJsonBody(requestBody);
-        var requestText = _sanitizer.TruncateText(sanitizedRequestBody, out _);
-
-        var sanitizedResponseBody = _sanitizer.SanitizeJsonBody(responseBodyText ?? string.Empty);
-        var responseText = _sanitizer.TruncateText(sanitizedResponseBody, out _);
 
         // ProxyRequest entry
         _store.Add(new LogEntry
@@ -83,13 +75,13 @@ public sealed class ProxyLogCapture : IProxyLogCapture
             Method = context.Request.Method,
             UpstreamPath = upstreamPath,
             RequestHeaders = requestHeaders,
-            RequestBody = requestText,
+            RequestBody = requestBody,
             RequestBodyTruncated = requestBodyTruncated
         });
 
         // ProxyResponse entry
-        var downstreamUrl = ProxyLogBodyReader.GetDownstreamUrl(context)
-            ?? BuildDownstreamUrl(proxyFeature, context.Request);
+        var downstreamUrl = LogSanitizer.SanitizeDownstreamUrl(
+            ProxyLogBodyReader.GetDownstreamUrl(context) ?? BuildDownstreamUrl(proxyFeature, context.Request));
         var downstreamMethod = ProxyLogBodyReader.GetDownstreamMethod(context);
 
         _store.Add(new LogEntry
@@ -110,7 +102,7 @@ public sealed class ProxyLogCapture : IProxyLogCapture
             StatusCode = context.Response.StatusCode,
             ElapsedMs = elapsed.TotalMilliseconds,
             ResponseHeaders = responseHeaders,
-            ResponseBody = responseText,
+            ResponseBody = responseBodyText,
             ResponseBodyTruncated = responseTruncated
         });
     }
@@ -163,7 +155,7 @@ public sealed class ProxyLogCapture : IProxyLogCapture
             }
         }
 
-        return baseUrl + downstreamPath + request.QueryString;
+        return baseUrl + downstreamPath;
     }
 
     private static string? ExtractCatchAllValue(string requestPath, string? matchPath)

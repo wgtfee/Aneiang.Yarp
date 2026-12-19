@@ -72,16 +72,12 @@ public sealed class YarpRequestCaptureMiddleware
         // ── Phase 1: Capture request data (before _next) ──
         var timestamp = DateTime.Now;
         var stopwatch = Stopwatch.StartNew();
-        var upstreamPath = context.Request.Path + context.Request.QueryString.Value;
+        var upstreamPath = context.Request.Path.ToUriComponent();
 
         var captureRequestBody = _enableRequestBodyCapture && ProxyLogBodyReader.IsRequestBodyCaptureSafe(context.Request);
         var requestBody = captureRequestBody
             ? await ProxyLogBodyReader.ReadRequestBodyAsync(context.Request, _maxBodyBufferBytes)
             : string.Empty;
-
-        var sanitizedRequestBody = _sanitizer.SanitizeJsonBody(requestBody);
-        var requestText = _sanitizer.TruncateText(sanitizedRequestBody, out var requestTruncated);
-        var requestHeaders = _sanitizer.SanitizeHeaders(context.Request.Headers);
 
         // ── Phase 2: Set up response body capture ──
         TeeResponseCaptureStream? responseBodyStream = null;
@@ -96,61 +92,50 @@ public sealed class YarpRequestCaptureMiddleware
         }
 
         // ── Phase 3: Process request through YARP pipeline ──
-        await _next(context);
-        stopwatch.Stop();
+        try
+        {
+            await _next(context);
+            stopwatch.Stop();
 
-        // ── Phase 4: ShouldLog check ──
-        var proxyFeature = context.Features.Get<IReverseProxyFeature>();
-        var routeId = proxyFeature?.Route?.Config?.RouteId;
-        var clusterId = proxyFeature?.Route?.Config?.ClusterId;
+            var proxyFeature = context.Features.Get<IReverseProxyFeature>();
+            var routeId = proxyFeature?.Route?.Config?.RouteId;
+            var clusterId = proxyFeature?.Route?.Config?.ClusterId;
+            if (!_filter.ShouldLog(context, routeId))
+                return;
 
-        if (!_filter.ShouldLog(context, routeId))
+            var requestHeaders = _sanitizer.SanitizeHeaders(context.Request.Headers);
+            var responseHeaders = _sanitizer.SanitizeHeaders(context.Response.Headers);
+            var requestText = _sanitizer.TruncateText(_sanitizer.SanitizeJsonBody(requestBody), out var requestTruncated);
+
+            var capturedResponse = responseBodyStream is { WasTruncated: false } &&
+                ProxyLogBodyReader.IsResponseBodyCaptureSafe(context.Response)
+                ? await ProxyLogBodyReader.ReadStreamAsync(responseBodyStream.CapturedBody, _maxBodyBufferBytes)
+                : null;
+            var responseText = _sanitizer.TruncateText(_sanitizer.SanitizeJsonBody(capturedResponse), out var responseTruncated);
+
+            var downstreamBody = ProxyLogBodyReader.GetDownstreamBody(context);
+            var downstreamText = _sanitizer.TruncateText(_sanitizer.SanitizeJsonBody(downstreamBody), out var downstreamTruncated);
+
+            _capture.CaptureLogEntry(
+                context, proxyFeature, upstreamPath, routeId, clusterId,
+                timestamp, stopwatch.Elapsed,
+                requestHeaders, requestText, requestTruncated,
+                responseText, responseTruncated || responseBodyStream?.WasTruncated == true, responseHeaders,
+                downstreamText, downstreamTruncated);
+
+            _statistics.RecordRequest(
+                context.Response.StatusCode,
+                (long)(stopwatch.Elapsed.TotalMilliseconds * 1000),
+                routeId != null ? JitOptimizedHotPaths.FastStringHash(routeId) : 0,
+                clusterId != null ? JitOptimizedHotPaths.FastStringHash(clusterId) : 0);
+        }
+        finally
         {
             if (responseBodyStream != null)
             {
                 ProxyLogBodyReader.RestoreResponseStream(originalBody!, originalBodyFeature!, context);
                 await responseBodyStream.DisposeAsync();
             }
-            return;
         }
-
-        // ── Phase 5: Process response data ──
-        var responseBodyText = responseBodyStream != null && ProxyLogBodyReader.IsResponseBodyCaptureSafe(context.Response)
-            ? await ProxyLogBodyReader.ReadStreamAsync(responseBodyStream.CapturedBody, _maxBodyBufferBytes)
-            : string.Empty;
-
-        var downstreamBody = ProxyLogBodyReader.GetDownstreamBody(context);
-        string? downstreamText = null;
-        var downstreamTruncated = false;
-        if (downstreamBody != null)
-        {
-            var sanitizedDownstreamBody = _sanitizer.SanitizeJsonBody(downstreamBody);
-            downstreamText = _sanitizer.TruncateText(sanitizedDownstreamBody, out downstreamTruncated);
-        }
-
-        var sanitizedResponseBody = _sanitizer.SanitizeJsonBody(responseBodyText);
-        var responseText = _sanitizer.TruncateText(sanitizedResponseBody, out var responseTruncated);
-        var responseHeaders = _sanitizer.SanitizeHeaders(context.Response.Headers);
-
-        if (responseBodyStream != null)
-        {
-            ProxyLogBodyReader.RestoreResponseStream(originalBody!, originalBodyFeature!, context);
-            await responseBodyStream.DisposeAsync();
-        }
-
-        // ── Phase 6: Build and store log entries ──
-        _capture.CaptureLogEntry(
-            context, proxyFeature, upstreamPath, routeId, clusterId,
-            timestamp, stopwatch.Elapsed,
-            requestHeaders, requestBody, requestTruncated,
-            responseBodyText, responseTruncated, responseHeaders,
-            downstreamText, downstreamTruncated);
-
-        // ── Phase 7: Record statistics (zero-allocation hot path) ──
-        _statistics.RecordRequest(
-            context.Response.StatusCode,
-            (long)(stopwatch.Elapsed.TotalMilliseconds * 1000),
-            routeId != null ? JitOptimizedHotPaths.FastStringHash(routeId) : 0,
-            clusterId != null ? JitOptimizedHotPaths.FastStringHash(clusterId) : 0);
     }
 }

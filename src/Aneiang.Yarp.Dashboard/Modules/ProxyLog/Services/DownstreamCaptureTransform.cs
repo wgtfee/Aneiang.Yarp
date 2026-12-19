@@ -1,3 +1,4 @@
+using Aneiang.Yarp.Dashboard.Modules.Dashboard.Services;
 using Aneiang.Yarp.Dashboard.Infrastructure;
 using Microsoft.Extensions.Options;
 using Yarp.ReverseProxy.Transforms;
@@ -22,7 +23,7 @@ internal sealed class DownstreamCaptureTransform : RequestTransform
     {
         var request = context.ProxyRequest;
         context.HttpContext.Items["DownstreamMethod"] = request.Method.Method;
-        context.HttpContext.Items["DownstreamUrl"] = request.RequestUri?.ToString();
+        context.HttpContext.Items["DownstreamUrl"] = LogSanitizer.SanitizeDownstreamUrl(request.RequestUri?.ToString());
 
         if (request.Content == null || _maxBodyBufferBytes <= 0)
         {
@@ -40,14 +41,9 @@ internal sealed class DownstreamCaptureTransform : RequestTransform
         context.HttpContext.Items["DownstreamBody"] = bodyBytes;
     }
 
-    private static bool IsTextLikeContent(string? mediaType)
-    {
-        return mediaType != null &&
-               (mediaType.StartsWith("text/", StringComparison.OrdinalIgnoreCase) ||
-                mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) ||
-                mediaType.Contains("xml", StringComparison.OrdinalIgnoreCase) ||
-                mediaType.Contains("form", StringComparison.OrdinalIgnoreCase));
-    }
+    private static bool IsTextLikeContent(string? mediaType) =>
+        mediaType is not null && (mediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase) ||
+            mediaType.EndsWith("+json", StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>

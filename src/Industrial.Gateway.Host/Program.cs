@@ -28,8 +28,8 @@ builder.Configuration.AddJsonFile("appsettings.PlatformRoutes.json", optional: f
 // to pass the Gateway and downstream services remain the final authorization point.
 // Centralized mode stops loading those compatibility overrides and applies the small
 // cutover hardening overlay for legacy bootstrap endpoints.
-var cutoverMode = builder.Configuration["Gateway:Security:CutoverMode"] ?? "Migration";
-var centralizedCutover = cutoverMode.Equals("Centralized", StringComparison.OrdinalIgnoreCase);
+var centralizedCutover = GatewayCutoverMode.IsCentralized(
+    builder.Configuration["Gateway:Security:CutoverMode"], builder.Environment.IsProduction());
 if (centralizedCutover)
 {
     builder.Configuration.AddJsonFile("appsettings.CentralizedRoutes.json", optional: false, reloadOnChange: true);
