@@ -346,6 +346,7 @@ public static class DashboardServiceCollectionExtensions
 
         services.AddSingleton<RecyclableMemoryStreamManager>();
         services.AddSingleton<LockFreeStatistics>();
+        services.AddSingleton<ProxyTrafficMetrics>();
         services.AddSingleton<ITransformProvider, DownstreamCaptureTransformProvider>();
 
         return services;

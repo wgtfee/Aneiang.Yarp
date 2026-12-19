@@ -15,7 +15,6 @@ namespace Aneiang.Yarp.Dashboard.Infrastructure.Yarp;
 /// - <see cref="ILogFilter"/> for skip/filter/sampling decisions
 /// - <see cref="ProxyLogBodyReader"/> for body buffering and content-type checks
 /// - <see cref="IProxyLogCapture"/> for log entry construction and storage
-/// - <see cref="LockFreeStatistics"/> for real-time statistics
 /// </summary>
 public sealed class YarpRequestCaptureMiddleware
 {
@@ -24,7 +23,6 @@ public sealed class YarpRequestCaptureMiddleware
     private readonly IProxyLogCapture _capture;
     private readonly LogSanitizer _sanitizer;
     private readonly RecyclableMemoryStreamManager _memoryStreamManager;
-    private readonly LockFreeStatistics _statistics;
     private readonly bool _enableRequestBodyCapture;
     private readonly bool _enableResponseBodyCapture;
     private readonly int _maxBodyBufferBytes;
@@ -43,7 +41,6 @@ public sealed class YarpRequestCaptureMiddleware
         _capture = capture;
         _sanitizer = sanitizer;
         _memoryStreamManager = memoryStreamManager;
-        _statistics = statistics;
 
         var opt = options.Value;
         _enableRequestBodyCapture = opt.EnableProxyRequestBodyCapture;
@@ -122,12 +119,6 @@ public sealed class YarpRequestCaptureMiddleware
                 requestHeaders, requestText, requestTruncated,
                 responseText, responseTruncated || responseBodyStream?.WasTruncated == true, responseHeaders,
                 downstreamText, downstreamTruncated);
-
-            _statistics.RecordRequest(
-                context.Response.StatusCode,
-                (long)(stopwatch.Elapsed.TotalMilliseconds * 1000),
-                routeId != null ? JitOptimizedHotPaths.FastStringHash(routeId) : 0,
-                clusterId != null ? JitOptimizedHotPaths.FastStringHash(clusterId) : 0);
         }
         finally
         {

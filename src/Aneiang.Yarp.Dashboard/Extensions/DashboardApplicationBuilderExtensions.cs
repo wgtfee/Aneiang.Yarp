@@ -180,6 +180,7 @@ public static class DashboardApplicationBuilderExtensions
             {
                 endpoints.MapReverseProxy(proxyPipeline =>
                 {
+                    proxyPipeline.UseMiddleware<ProxyMetricsMiddleware>();
                     if (autoUseMiddleware && useOptions.UseBuiltInProxyPipeline)
                     {
                         proxyPipeline.UseMiddleware<BuiltinTransformMiddleware>();

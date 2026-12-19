@@ -25,25 +25,12 @@ public sealed class LockFreeStatistics
     private AlignedCounter _totalLatencyMicros;
 
     // Latency histogram for percentile calculation (lock-free)
-    private readonly long[] _latencyBuckets = new long[LatencyBucketCount];
-    private const int LatencyBucketCount = 32;
-    private static readonly int[] BucketThresholds = GenerateBuckets();
+    private readonly long[] _latencyBuckets = new long[LatencyBuckets.Count];
 
     // Status code counters using concurrent dictionary
     private readonly ConcurrentIntDictionary _statusCodes = new();
     private readonly ConcurrentIntDictionary _routeCounts = new();
     private readonly ConcurrentIntDictionary _clusterCounts = new();
-
-    private static int[] GenerateBuckets()
-    {
-        var buckets = new int[LatencyBucketCount];
-        for (int i = 0; i < LatencyBucketCount; i++)
-        {
-            // Exponential bucketing: 0-1ms, 1-2ms, 2-4ms, 4-8ms, etc.
-            buckets[i] = i == 0 ? 1000 : (1 << i) * 1000;
-        }
-        return buckets;
-    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void RecordRequest(int statusCode, long latencyMicros, int routeIdHash, int clusterIdHash)
@@ -73,16 +60,7 @@ public sealed class LockFreeStatistics
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RecordLatency(long latencyMicros)
     {
-        // Find bucket using bit manipulation (fast for power-of-2 boundaries)
-        int bucket = 0;
-        long micros = latencyMicros;
-        while (bucket < LatencyBucketCount - 1 && micros > BucketThresholds[bucket])
-        {
-            bucket++;
-            micros >>= 1; // Divide by 2
-        }
-
-        Interlocked.Increment(ref _latencyBuckets[bucket]);
+        Interlocked.Increment(ref _latencyBuckets[LatencyBuckets.Index(Math.Max(0, latencyMicros))]);
     }
 
     public StatisticsSnapshot GetSnapshot()
@@ -92,6 +70,10 @@ public sealed class LockFreeStatistics
         var error = Interlocked.Read(ref _errorCount.Value);
         var totalLatency = Interlocked.Read(ref _totalLatencyMicros.Value);
 
+        Span<long> latencyBuckets = stackalloc long[LatencyBuckets.Count];
+        for (int i = 0; i < latencyBuckets.Length; i++)
+            latencyBuckets[i] = Interlocked.Read(ref _latencyBuckets[i]);
+
         return new StatisticsSnapshot
         {
             TotalRequests = total,
@@ -100,6 +82,9 @@ public sealed class LockFreeStatistics
             SuccessRate = total > 0 ? (double)success / total * 100 : 0,
             ErrorRate = total > 0 ? (double)error / total * 100 : 0,
             AvgLatencyMicros = total > 0 ? totalLatency / total : 0,
+            P50Micros = LatencyBuckets.PercentileMicros(latencyBuckets, 0.50),
+            P90Micros = LatencyBuckets.PercentileMicros(latencyBuckets, 0.90),
+            P99Micros = LatencyBuckets.PercentileMicros(latencyBuckets, 0.99),
             StatusCodes = _statusCodes.ToArray(),
             TopRoutes = _routeCounts.GetTopN(10),
             TopClusters = _clusterCounts.GetTopN(10),
@@ -240,6 +225,9 @@ public readonly struct StatisticsSnapshot
     public double SuccessRate { get; init; }
     public double ErrorRate { get; init; }
     public long AvgLatencyMicros { get; init; }
+    public long P50Micros { get; init; }
+    public long P90Micros { get; init; }
+    public long P99Micros { get; init; }
     public KeyValuePair<int, long>[] StatusCodes { get; init; }
     public KeyValuePair<int, long>[] TopRoutes { get; init; }
     public KeyValuePair<int, long>[] TopClusters { get; init; }

@@ -1,8 +1,7 @@
 using System.Text.Json.Serialization;
 using Aneiang.Yarp.Dashboard.Modules.Dashboard.Services;
 using Aneiang.Yarp.Dashboard.Modules.GatewayConfig.Services;
-using Aneiang.Yarp.Dashboard.Modules.ProxyLog.Models;
-using Aneiang.Yarp.Dashboard.Modules.ProxyLog.Services;
+using Aneiang.Yarp.Dashboard.Infrastructure.Performance;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -20,25 +19,24 @@ internal sealed class OverviewBroadcastService : BackgroundService
     private readonly IDashboardClusterQueryService _clusterQuery;
     private readonly IDashboardRouteQueryService _routeQuery;
     private readonly IDashboardInfoQueryService _infoQuery;
-    private readonly IProxyLogStore _logStore;
+    private readonly ProxyTrafficMetrics _metrics;
     private readonly ILogger<OverviewBroadcastService> _logger;
 
     private static readonly TimeSpan BroadcastInterval = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan TrafficWindow = TimeSpan.FromSeconds(60);
 
     public OverviewBroadcastService(
         IHubContext<OverviewHub> hubContext,
         IDashboardClusterQueryService clusterQuery,
         IDashboardRouteQueryService routeQuery,
         IDashboardInfoQueryService infoQuery,
-        IProxyLogStore logStore,
+        ProxyTrafficMetrics metrics,
         ILogger<OverviewBroadcastService> logger)
     {
         _hubContext = hubContext;
         _clusterQuery = clusterQuery;
         _routeQuery = routeQuery;
         _infoQuery = infoQuery;
-        _logStore = logStore;
+        _metrics = metrics;
         _logger = logger;
     }
 
@@ -114,76 +112,44 @@ internal sealed class OverviewBroadcastService : BackgroundService
             _logger.LogDebug(ex, "Failed to query system info for overview broadcast");
         }
 
-        // --- QPS + top errors + slow clusters (from proxy log store) ---
-        double currentQps = 0;
-        List<OverviewErrorRoute> topErrorRoutes = new();
-        List<OverviewSlowCluster> topSlowClusters = new();
-        try
-        {
-            var snapshot = _logStore.GetRecent(500);
-            var cutoff = DateTime.Now - TrafficWindow;
-            var relevantEntries = new List<LogEntry>();
-
-            foreach (var entry in snapshot.Entries)
+        // Independent telemetry remains usable even with proxy logging disabled.
+        var currentQps = Math.Round(_metrics.ReadGlobal().Count / (double)ProxyTrafficMetrics.WindowSeconds, 2);
+        var routes = _metrics.ReadRoutes();
+        var topErrorRoutes = routes
+            .GroupBy(route => route.RouteId, StringComparer.OrdinalIgnoreCase)
+            .Select(group => new
             {
-                if (entry.EventType == LogEventType.ProxyResponse && entry.Timestamp >= cutoff)
-                    relevantEntries.Add(entry);
-            }
-
-            if (relevantEntries.Count > 0)
+                RouteId = group.Key,
+                ErrorCount = group.Sum(route => route.Stats.Errors),
+                TotalCount = group.Sum(route => route.Stats.Count)
+            })
+            .Where(route => route.ErrorCount > 0)
+            .OrderByDescending(route => route.ErrorCount)
+            .Take(5)
+            .Select(route => new OverviewErrorRoute
             {
-                currentQps = Math.Round(relevantEntries.Count / TrafficWindow.TotalSeconds, 2);
+                RouteId = route.RouteId,
+                ErrorCount = (int)Math.Min(int.MaxValue, route.ErrorCount),
+                ErrorRate = Math.Round(100d * route.ErrorCount / route.TotalCount, 1)
+            })
+            .ToList();
 
-                // Top error routes (by error count in the last 60s window)
-                var routeErrors = relevantEntries
-                    .Where(e => e.StatusCode >= 400)
-                    .GroupBy(e => e.RouteId ?? "unknown")
-                    .Select(g => new
-                    {
-                        RouteId = g.Key,
-                        ErrorCount = g.Count(),
-                        TotalCount = relevantEntries.Count(e => (e.RouteId ?? "unknown") == g.Key)
-                    })
-                    .Where(r => r.ErrorCount > 0)
-                    .OrderByDescending(r => r.ErrorCount)
-                    .Take(5)
-                    .Select(r => new OverviewErrorRoute
-                    {
-                        RouteId = r.RouteId,
-                        ErrorCount = r.ErrorCount,
-                        ErrorRate = r.TotalCount > 0
-                            ? Math.Round((double)r.ErrorCount / r.TotalCount * 100, 1)
-                            : 0
-                    })
-                    .ToList();
-
-                topErrorRoutes = routeErrors;
-
-                // Top slow clusters (by P99 latency in the last 60s window)
-                var clusterLatencies = relevantEntries
-                    .Where(e => e.ElapsedMs.HasValue)
-                    .GroupBy(e => e.ClusterId ?? "unknown")
-                    .Select(g =>
-                    {
-                        var latencies = g.Select(e => e.ElapsedMs!.Value).OrderBy(x => x).ToList();
-                        return new OverviewSlowCluster
-                        {
-                            ClusterId = g.Key,
-                            AvgLatency = Math.Round(latencies.Average(), 1),
-                            P99Latency = CalculateP99(latencies)
-                        };
-                    })
-                    .OrderByDescending(c => c.P99Latency)
-                    .Take(5)
-                    .ToList();
-
-                topSlowClusters = clusterLatencies;
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Failed to compute traffic metrics for overview broadcast");
-        }
+        var topSlowClusters = routes
+            .GroupBy(route => route.ClusterId, StringComparer.OrdinalIgnoreCase)
+            .Select(group =>
+            {
+                var stats = new ProxyWindowStats();
+                foreach (var route in group) stats.Merge(route.Stats);
+                return new OverviewSlowCluster
+                {
+                    ClusterId = group.Key,
+                    AvgLatency = Math.Round(stats.AverageMs, 1),
+                    P99Latency = Math.Round(stats.P99Ms, 1)
+                };
+            })
+            .OrderByDescending(cluster => cluster.P99Latency)
+            .Take(5)
+            .ToList();
 
         var overviewSnapshot = new OverviewSnapshot
         {
@@ -208,16 +174,7 @@ internal sealed class OverviewBroadcastService : BackgroundService
             ct);
     }
 
-    private static double CalculateP99(List<double> sorted)
-    {
-        if (sorted.Count == 0) return 0;
-        if (sorted.Count == 1) return sorted[0];
-        var idx = 0.99 * (sorted.Count - 1);
-        var lower = (int)Math.Floor(idx);
-        var upper = (int)Math.Ceiling(idx);
-        if (lower == upper) return sorted[lower];
-        return sorted[lower] + (sorted[upper] - sorted[lower]) * (idx - lower);
-    }
+
 }
 
 // ─── Data models ─────────────────────────────────────────────────────────────

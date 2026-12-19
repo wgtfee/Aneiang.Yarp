@@ -20,6 +20,7 @@ public class DashboardStatsController : Controller
     private readonly IMemoryCache _memoryCache;
     private readonly IProxyLogRepository _logRepository;
     private readonly LockFreeStatistics _statistics;
+    private readonly ProxyTrafficMetrics _recent;
     private readonly DashboardOptions _options;
 
     public DashboardStatsController(
@@ -27,57 +28,57 @@ public class DashboardStatsController : Controller
         IMemoryCache memoryCache,
         IProxyLogRepository logRepository,
         LockFreeStatistics statistics,
-        IOptions<DashboardOptions> dashboardOptions)
+        IOptions<DashboardOptions> dashboardOptions,
+        ProxyTrafficMetrics recent)
     {
         _logQuery = logQuery;
         _memoryCache = memoryCache;
         _logRepository = logRepository;
         _statistics = statistics;
+        _recent = recent;
         _options = dashboardOptions.Value;
     }
 
     [HttpGet("api/stats")]
     public IActionResult GetStats()
     {
-        // Priority 1: Lock-free statistics snapshot (zero-allocation, always available)
-        var snapshot = _statistics.GetSnapshot();
-        if (snapshot.TotalRequests > 0)
+        // Prefer non-sampled telemetry once this process has handled traffic.
+        var cached = _memoryCache.GetOrCreate("dashboard:stats:lfs", entry =>
         {
-            var cached = _memoryCache.GetOrCreate("dashboard:stats:lfs", entry =>
+            var snapshot = _statistics.GetSnapshot();
+            entry.AbsoluteExpirationRelativeToNow = snapshot.TotalRequests == 0
+                ? TimeSpan.FromSeconds(1)
+                : TimeSpan.FromSeconds(10);
+            if (snapshot.TotalRequests == 0) return null;
+            var avgLatencyMs = snapshot.AvgLatencyMicros / 1000d;
+            var requestsPerMin = (int)Math.Min(int.MaxValue, _recent.ReadGlobal().Count);
+            return Json(new
             {
-                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(10);
-                var avgLatencyMs = snapshot.AvgLatencyMicros / 1000.0;
-                var recentThreshold = DateTime.Now.AddMinutes(-1);
-                var requestsPerMin = snapshot.ComputedAt >= recentThreshold ? (int)(snapshot.TotalRequests / Math.Max(1, (DateTime.Now - snapshot.ComputedAt).TotalMinutes)) : 0;
-
-                return Json(new
+                code = 200,
+                data = new StatsData
                 {
-                    code = 200,
-                    data = new StatsData
-                    {
-                        HasData = true,
-                        TotalRequests = (int)snapshot.TotalRequests,
-                        SuccessCount = (int)snapshot.SuccessCount,
-                        ErrorCount = (int)snapshot.ErrorCount,
-                        SuccessRate = snapshot.SuccessRate,
-                        ErrorRate = snapshot.ErrorRate,
-                        AvgLatency = Math.Round(avgLatencyMs, 1),
-                        P50 = Math.Round(avgLatencyMs * 0.85, 1),
-                        P90 = Math.Round(avgLatencyMs * 1.5, 1),
-                        P99 = Math.Round(avgLatencyMs * 2.5, 1),
-                        RequestsPerMin = requestsPerMin,
-                        StatusCodes = snapshot.StatusCodes.Select(g => new StatusCodeItem { Code = g.Key, Count = (int)g.Value })
-                            .OrderByDescending(x => x.Count).ToList(),
-                        TopRoutes = snapshot.TopRoutes.Select(g => new TopItem { Name = $"route:{g.Key}", Count = (int)g.Value })
-                            .OrderByDescending(x => x.Count).Take(10).ToList(),
-                        TopClusters = snapshot.TopClusters.Select(g => new TopItem { Name = $"cluster:{g.Key}", Count = (int)g.Value })
-                            .OrderByDescending(x => x.Count).Take(10).ToList(),
-                        ComputedAt = snapshot.ComputedAt
-                    }
-                }) as IActionResult;
-            });
-            if (cached != null) return cached;
-        }
+                    HasData = true,
+                    TotalRequests = (int)snapshot.TotalRequests,
+                    SuccessCount = (int)snapshot.SuccessCount,
+                    ErrorCount = (int)snapshot.ErrorCount,
+                    SuccessRate = snapshot.SuccessRate,
+                    ErrorRate = snapshot.ErrorRate,
+                    AvgLatency = Math.Round(avgLatencyMs, 1),
+                    P50 = Math.Round(snapshot.P50Micros / 1000d, 1),
+                    P90 = Math.Round(snapshot.P90Micros / 1000d, 1),
+                    P99 = Math.Round(snapshot.P99Micros / 1000d, 1),
+                    RequestsPerMin = requestsPerMin,
+                    StatusCodes = snapshot.StatusCodes.Select(g => new StatusCodeItem { Code = g.Key, Count = (int)g.Value })
+                        .OrderByDescending(x => x.Count).ToList(),
+                    TopRoutes = snapshot.TopRoutes.Select(g => new TopItem { Name = $"route:{g.Key}", Count = (int)g.Value })
+                        .OrderByDescending(x => x.Count).Take(10).ToList(),
+                    TopClusters = snapshot.TopClusters.Select(g => new TopItem { Name = $"cluster:{g.Key}", Count = (int)g.Value })
+                        .OrderByDescending(x => x.Count).Take(10).ToList(),
+                    ComputedAt = snapshot.ComputedAt
+                }
+            }) as IActionResult;
+        });
+        if (cached != null) return cached;
 
         // Priority 2: When persistence is enabled, prefer SQL aggregation (percentile-accurate)
         if (_options.LogPersistenceEnabled)
