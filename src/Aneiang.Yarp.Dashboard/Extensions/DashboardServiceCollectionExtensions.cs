@@ -255,7 +255,7 @@ public static class DashboardServiceCollectionExtensions
         services.AddSingleton<IProxyLogStore>(sp =>
         {
             var opts = sp.GetRequiredService<IOptions<DashboardOptions>>().Value;
-            return new ProxyLogStore(opts.LogBufferCapacity);
+            return new ProxyLogStore(opts.LogBufferCapacity, 1000, opts.LogPersistenceEnabled);
         });
         services.AddSingleton<ProxyLogStore>(sp => (ProxyLogStore)sp.GetRequiredService<IProxyLogStore>());
         services.AddSingleton<LogSanitizer>();
