@@ -40,7 +40,7 @@ public sealed class SqliteProxyLogWriter
         foreach (var entry in entries)
         {
             var meta = MapToMeta(entry);
-            var body = MapToBody(entry);
+            var body = MapToBody(entry, metaList.Count);
             metaList.Add(meta);
             if (body != null)
                 bodyList.Add(body);
@@ -94,7 +94,7 @@ public sealed class SqliteProxyLogWriter
         DownstreamUrl = entry.DownstreamUrl
     };
 
-    private static ProxyLogBodyEntity? MapToBody(LogEntry entry)
+    private static ProxyLogBodyEntity? MapToBody(LogEntry entry, int batchIndex)
     {
         // Only create a body row if there are large fields to store
         if (entry.RequestBody == null &&
@@ -110,7 +110,7 @@ public sealed class SqliteProxyLogWriter
 
         return new ProxyLogBodyEntity
         {
-            MetaId = 0, // Will be set by repository after meta insert
+            BatchIndex = batchIndex,
             Message = entry.Message,
             RequestBody = entry.RequestBody,
             ResponseBody = entry.ResponseBody,

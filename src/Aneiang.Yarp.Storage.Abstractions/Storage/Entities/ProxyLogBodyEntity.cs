@@ -8,6 +8,10 @@ namespace Aneiang.Yarp.Storage.Entities;
 /// </summary>
 public class ProxyLogBodyEntity
 {
+    /// <summary>Write-only correlation: zero-based metadata position in this batch, never a database row id.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? BatchIndex { get; init; }
+
     /// <summary>FK to proxy_logs_meta.Id (also the PK of this table).</summary>
     public long MetaId { get; set; }
 

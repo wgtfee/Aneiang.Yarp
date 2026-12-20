@@ -68,51 +68,56 @@ internal sealed class SqliteProxyLogBatchWriter
         await using var tx = conn.BeginTransaction();
         try
         {
+            var bodies = bodyEntries as IReadOnlyList<ProxyLogBodyEntity> ?? bodyEntries.ToArray();
+            var indexed = bodies.Count != 0 && bodies[0].BatchIndex.HasValue;
+            int previousIndex = -1;
+            foreach (var body in bodies)
+            {
+                if (body.BatchIndex.HasValue != indexed ||
+                    (body.BatchIndex is int index && index <= previousIndex))
+                    throw new ArgumentException("Batch body positions must be all absent or strictly increasing and non-negative.", nameof(bodyEntries));
+                previousIndex = body.BatchIndex ?? previousIndex;
+            }
+
+            var assignedIds = new long[bodies.Count];
+            int metaIndex = 0, bodyIndex = 0;
             foreach (var meta in metaEntries)
             {
+                var hasBody = bodyIndex < bodies.Count && (bodies[bodyIndex].BatchIndex ?? bodyIndex) == metaIndex;
                 await using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
                 cmd.CommandTimeout = 30;
                 cmd.CommandText = $"INSERT INTO proxy_logs_meta ({_insertMetaColumns}) VALUES ({_insertMetaValues})";
                 AddMetaParams(cmd, meta);
-                await cmd.ExecuteNonQueryAsync(ct);
-            }
-
-            var metaCount = metaEntries.TryGetNonEnumeratedCount(out var c) ? c : metaEntries.Count();
-            if (metaCount > 0 && bodyEntries.Any())
-            {
-                await using var idCmd = conn.CreateCommand();
-                idCmd.Transaction = tx;
-                idCmd.CommandText = """
-                    SELECT Id FROM proxy_logs_meta
-                    WHERE Id > (SELECT COALESCE(MAX(Id), 0) FROM proxy_logs_meta) - @count
-                    ORDER BY Id
-                    """;
-                idCmd.Parameters.AddWithValue("@count", metaCount);
-                var metaIds = new List<long>();
-                await using (var reader = await idCmd.ExecuteReaderAsync(ct))
+                if (hasBody)
                 {
-                    while (await reader.ReadAsync(ct))
-                        metaIds.Add(reader.GetInt64(0));
-                }
-
-                var bodyList = bodyEntries.ToList();
-                for (int i = 0; i < bodyList.Count && i < metaIds.Count; i++)
-                {
-                    bodyList[i].MetaId = metaIds[i];
-                    await using var cmd = conn.CreateCommand();
-                    cmd.Transaction = tx;
-                    cmd.CommandTimeout = 30;
-                    cmd.CommandText = """
+                    cmd.CommandText += " RETURNING Id";
+                    var id = await cmd.ExecuteScalarAsync(ct) is long insertedId
+                        ? insertedId : throw new InvalidOperationException("Expected one inserted metadata id.");
+                    await using var bodyCmd = conn.CreateCommand();
+                    bodyCmd.Transaction = tx;
+                    bodyCmd.CommandTimeout = 30;
+                    bodyCmd.CommandText = """
                         INSERT INTO proxy_logs_body (MetaId, Message, RequestBody, ResponseBody, RequestHeaders, ResponseHeaders, DownstreamBody, Exception)
                         VALUES (@mid, @msg, @rb, @rsb, @rh, @rsh, @db, @exc)
                         """;
-                    AddBodyParams(cmd, bodyList[i]);
+                    AddBodyParams(bodyCmd, bodies[bodyIndex], id);
+                    await bodyCmd.ExecuteNonQueryAsync(ct);
+                    assignedIds[bodyIndex++] = id;
+                }
+                else
+                {
                     await cmd.ExecuteNonQueryAsync(ct);
                 }
+                metaIndex++;
             }
 
+            if (bodyIndex != bodies.Count || (!indexed && bodies.Count != 0 && bodies.Count != metaIndex))
+                throw new ArgumentException("Sparse bodies require explicit positions within the metadata batch.", nameof(bodyEntries));
+
             await tx.CommitAsync(ct);
+            for (var i = 0; i < bodies.Count; ++i)
+                bodies[i].MetaId = assignedIds[i];
         }
         catch
         {
@@ -178,9 +183,9 @@ internal sealed class SqliteProxyLogBatchWriter
         AddParamIfColumn(cmd, cols, "@du",  "DownstreamUrl",      meta.DownstreamUrl);
     }
 
-    private static void AddBodyParams(SqliteCommand cmd, ProxyLogBodyEntity body)
+    private static void AddBodyParams(SqliteCommand cmd, ProxyLogBodyEntity body, long metaId)
     {
-        cmd.Parameters.AddWithValue("@mid", body.MetaId);
+        cmd.Parameters.AddWithValue("@mid", metaId);
         cmd.Parameters.AddWithValue("@msg", (object?)body.Message ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@rb", (object?)body.RequestBody ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@rsb", (object?)body.ResponseBody ?? DBNull.Value);

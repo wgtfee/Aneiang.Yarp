@@ -12,6 +12,8 @@ public interface IProxyLogRepository
     /// <summary>
     /// Batch insert log entries into proxy_logs_meta and proxy_logs_body tables.
     /// Each LogEntry is split: lightweight fields go to meta, large fields go to body.
+    /// Non-empty sparse bodies must carry distinct, increasing BatchIndex values matching
+    /// their metadata positions. A dense list may omit all positions; an empty body list is valid.
     /// Uses a single transaction for the entire batch.
     /// </summary>
     Task WriteBatchAsync(IEnumerable<ProxyLogMetaEntity> metaEntries, IEnumerable<ProxyLogBodyEntity> bodyEntries, CancellationToken ct = default);
