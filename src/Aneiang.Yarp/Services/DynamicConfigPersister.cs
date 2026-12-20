@@ -32,26 +32,37 @@ internal class DynamicConfigPersister : IDynamicConfigPersister
         // Never substitute an empty snapshot for a failed read: startup reconciliation
         // treats its input as authoritative and may delete rows that are not in it.
         var routeEntities = await _routeRepo.GetAllRoutesAsync(cancellationToken);
-        var clusterEntities = await _clusterRepo.GetAllClustersAsync(cancellationToken);
-
         var config = new GatewayDynamicConfig
         {
             Routes = routeEntities.ToRouteConfigs()
         };
 
-        foreach (var clusterEntity in clusterEntities)
+        if (_clusterRepo is IClusterSnapshotReader snapshots)
         {
-            var cluster = clusterEntity.ToClusterConfig();
-            var destEntities = await _clusterRepo.GetDestinationsAsync(clusterEntity.ClusterId, cancellationToken);
-            cluster.Config = cluster.Config with
+            foreach (var snapshot in await snapshots.GetClustersWithDestinationsAsync(cancellationToken))
+                config.Clusters.Add(MapLoadedCluster(snapshot.Cluster, snapshot.Destinations));
+        }
+        else
+        {
+            foreach (var cluster in await _clusterRepo.GetAllClustersAsync(cancellationToken))
             {
-                Destinations = destEntities.ToDestinations()
-                    .ToDictionary(d => d.Key, d => new DestinationConfig { Address = d.Value })
-            };
-            config.Clusters.Add(cluster);
+                var destinations = await _clusterRepo.GetDestinationsAsync(cluster.ClusterId, cancellationToken);
+                config.Clusters.Add(MapLoadedCluster(cluster, destinations));
+            }
         }
 
         return config;
+    }
+
+    private static DynamicClusterConfig MapLoadedCluster(ClusterEntity entity, IReadOnlyList<DestinationEntity> destinations)
+    {
+        var cluster = entity.ToClusterConfig();
+        cluster.Config = cluster.Config with
+        {
+            Destinations = destinations.ToDestinations()
+                .ToDictionary(d => d.Key, d => new DestinationConfig { Address = d.Value })
+        };
+        return cluster;
     }
 
     /// <inheritdoc />

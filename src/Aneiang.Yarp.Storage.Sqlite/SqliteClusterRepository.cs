@@ -5,7 +5,7 @@ using System.Globalization;
 namespace Aneiang.Yarp.Storage.Sqlite;
 
 /// <summary>SQLite implementation of <see cref="IClusterRepository"/>.</summary>
-public sealed class SqliteClusterRepository : IClusterRepository
+public sealed class SqliteClusterRepository : IClusterRepository, IClusterSnapshotReader
 {
     private readonly SqliteConnectionFactory _connections;
     private bool _initialized;
@@ -49,12 +49,67 @@ public sealed class SqliteClusterRepository : IClusterRepository
         await EnsureInitializedAsync(ct);
         await using var conn = _connections.CreateConnection();
         await conn.OpenAsync(ct);
+        return (await ReadClustersAsync(conn, null, ct)).AsReadOnly();
+    }
+
+    public async Task<IReadOnlyList<ClusterReadSnapshot>> GetClustersWithDestinationsAsync(CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync(ct);
+        await using var conn = _connections.CreateConnection();
+        await conn.OpenAsync(ct);
+        // One read view, without acquiring the reserved writer lock up front.
+        await using var tx = conn.BeginTransaction(deferred: true);
+        var clusters = await ReadClustersAsync(conn, tx, ct);
+        if (clusters.Count == 0)
+        {
+            await tx.CommitAsync(ct);
+            return [];
+        }
+
+        var destinations = new Dictionary<string, List<DestinationEntity>>(StringComparer.Ordinal);
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.Transaction = tx;
+            // Drive the same indexed lookup from each cluster in one SQL
+            // statement. The destination column still supplies the comparison
+            // rules, as in the old per-cluster WHERE. Orphans are not loaded.
+            cmd.CommandText = """
+                SELECT d.destination_id, d.cluster_id, d.address, d.host, d.healthy, d.metadata, c.cluster_id
+                FROM yarp_clusters AS c
+                CROSS JOIN yarp_destinations AS d
+                WHERE d.cluster_id = c.cluster_id
+                ORDER BY c.cluster_id
+                """;
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var clusterId = reader.GetString(6);
+                if (!destinations.TryGetValue(clusterId, out var members))
+                    destinations.Add(clusterId, members = []);
+                members.Add(MapDestination(reader));
+            }
+        }
+        await tx.CommitAsync(ct);
+
+        var snapshots = new List<ClusterReadSnapshot>(clusters.Count);
+        foreach (var cluster in clusters)
+            snapshots.Add(new ClusterReadSnapshot(cluster,
+                destinations.TryGetValue(cluster.ClusterId, out var members)
+                    ? members.AsReadOnly()
+                    : Array.Empty<DestinationEntity>()));
+        return snapshots.AsReadOnly();
+    }
+
+    private static async Task<List<ClusterEntity>> ReadClustersAsync(SqliteConnection conn,
+        SqliteTransaction? transaction, CancellationToken ct)
+    {
         await using var cmd = conn.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText = "SELECT * FROM yarp_clusters ORDER BY cluster_id";
         var list = new List<ClusterEntity>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct)) list.Add(MapCluster(reader));
-        return list.AsReadOnly();
+        return list;
     }
 
     public async Task SaveClusterAsync(ClusterEntity cluster, CancellationToken ct = default)
