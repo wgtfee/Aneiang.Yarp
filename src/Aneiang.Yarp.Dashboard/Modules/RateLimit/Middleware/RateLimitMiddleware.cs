@@ -70,7 +70,6 @@ public sealed class RateLimitMiddleware : GatewayMiddlewareBase
         var routeKey = proxyFeature?.Route?.Config?.RouteId;
 
         var config = ResolveConfig(routeMeta, out var routeId);
-        var routeScopeId = ResolveRouteScopeId(routeKey ?? routeId);
 
         if (!config.Enabled)
         {
@@ -78,6 +77,7 @@ public sealed class RateLimitMiddleware : GatewayMiddlewareBase
             return;
         }
 
+        var routeScopeId = ResolveRouteScopeId(routeKey ?? routeId);
         var partitionValue = GetPartitionValue(context, config.PartitionKey);
 
         var limiterKey = string.IsNullOrEmpty(routeScopeId)
