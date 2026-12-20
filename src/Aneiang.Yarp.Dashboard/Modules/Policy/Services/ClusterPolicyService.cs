@@ -31,16 +31,11 @@ public class ClusterPolicyService : PolicyServiceBase
     {
         var entities = await PolicyRepo.GetAllPoliciesAsync();
         var allTargets = await PolicyRepo.GetAllPolicyTargetsAsync();
-        var policies = entities.ToClusterPolicies().ToList();
-
-        foreach (var policy in policies)
-        {
-            policy.AppliedClusters = allTargets
-                .Where(t => string.Equals(t.PolicyId, policy.PolicyId, StringComparison.OrdinalIgnoreCase)
-                            && string.Equals(t.TargetType, "cluster", StringComparison.OrdinalIgnoreCase))
-                .Select(t => t.TargetKeySnapshot)
-                .ToList();
-        }
+        var policies = entities.ToClusterPolicies();
+        if (policies.Count == 1)
+            policies[0].AppliedClusters = SelectTargetKeys(allTargets, policies[0].PolicyId, "cluster");
+        else
+            AttachTargetKeys(policies, allTargets, "cluster", static p => p.PolicyId, static p => p.AppliedClusters);
 
         return policies.AsReadOnly();
     }

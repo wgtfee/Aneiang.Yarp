@@ -31,6 +31,33 @@ public abstract class PolicyServiceBase
         Logger = logger;
     }
 
+    // For a single policy a direct LINQ projection avoids building an index, including
+    // when most targets belong to other policies. Keep the existing ordered selection.
+    private protected static List<string> SelectTargetKeys(
+        IReadOnlyList<PolicyTargetEntity> targets, string id, string targetType) =>
+        targets.Where(t => string.Equals(t.PolicyId, id, StringComparison.OrdinalIgnoreCase) &&
+                           string.Equals(t.TargetType, targetType, StringComparison.OrdinalIgnoreCase))
+            .Select(t => t.TargetKeySnapshot).ToList();
+
+    // Index only returned policies, not orphaned/opposite-type bindings. Duplicate policy IDs
+    // still get independent lists, in the same order as the repository returned the targets.
+    private protected static void AttachTargetKeys<TPolicy>(IReadOnlyList<TPolicy> policies,
+        IReadOnlyList<PolicyTargetEntity> targets, string targetType,
+        Func<TPolicy, string> policyId, Func<TPolicy, List<string>> appliedKeys)
+    {
+        if (policies.Count == 0 || targets.Count == 0)
+            return;
+
+        var byId = policies.ToLookup(policyId, appliedKeys, StringComparer.OrdinalIgnoreCase);
+        foreach (var target in targets)
+        {
+            if (!string.Equals(target.TargetType, targetType, StringComparison.OrdinalIgnoreCase))
+                continue;
+            foreach (var keys in byId[target.PolicyId])
+                keys.Add(target.TargetKeySnapshot);
+        }
+    }
+
     /// <summary>Get target keys applied to a policy.</summary>
     protected async Task<List<string>> GetAppliedTargetKeysAsync(string policyId, string targetType)
     {

@@ -26,16 +26,11 @@ public class RoutePolicyService : PolicyServiceBase
     {
         var entities = await PolicyRepo.GetAllPoliciesAsync();
         var allTargets = await PolicyRepo.GetAllPolicyTargetsAsync();
-        var policies = entities.ToRoutePolicies().ToList();
-
-        foreach (var policy in policies)
-        {
-            policy.AppliedRoutes = allTargets
-                .Where(t => string.Equals(t.PolicyId, policy.PolicyId, StringComparison.OrdinalIgnoreCase)
-                            && string.Equals(t.TargetType, "route", StringComparison.OrdinalIgnoreCase))
-                .Select(t => t.TargetKeySnapshot)
-                .ToList();
-        }
+        var policies = entities.ToRoutePolicies();
+        if (policies.Count == 1)
+            policies[0].AppliedRoutes = SelectTargetKeys(allTargets, policies[0].PolicyId, "route");
+        else
+            AttachTargetKeys(policies, allTargets, "route", static p => p.PolicyId, static p => p.AppliedRoutes);
 
         return policies.AsReadOnly();
     }
