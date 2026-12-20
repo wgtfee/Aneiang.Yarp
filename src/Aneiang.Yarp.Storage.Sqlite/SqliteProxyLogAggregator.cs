@@ -38,41 +38,47 @@ internal sealed class SqliteProxyLogAggregator
         await conn.OpenAsync(ct);
 
         var fromTime = DateTime.Now.AddMinutes(-recentMinutes).ToString("O");
-        var eventFilter = HasColumn("EventType") ? "AND EventType = 'ProxyResponse'" : "";
-
-        await using var statsCmd = conn.CreateCommand();
-        statsCmd.CommandText = $"""
-            SELECT
-                COUNT(*) as total,
-                SUM(CASE WHEN StatusCode BETWEEN 200 AND 399 THEN 1 ELSE 0 END) as success,
-                SUM(CASE WHEN StatusCode >= 400 THEN 1 ELSE 0 END) as errors,
-                AVG(CASE WHEN ElapsedMs > 0 THEN ElapsedMs ELSE NULL END) as avg_latency,
-                COUNT(*) as recent_count
-            FROM proxy_logs_meta
-            WHERE Timestamp >= @from {eventFilter}
-            """;
-        statsCmd.Parameters.AddWithValue("@from", fromTime);
-        await using var reader = await statsCmd.ExecuteReaderAsync(ct);
-        await reader.ReadAsync(ct);
-
-        var result = new ProxyLogStatsResult
+        var hasEventType = HasColumn("EventType");
+        var eventFilter = hasEventType ? "AND EventType = 'ProxyResponse'" : "";
+        // Keep totals, rank offsets and the sorted duration range in the same
+        // read view even if ingestion commits after the aggregate is read.
+        await using var tx = conn.BeginTransaction(deferred: true);
+        ProxyLogStatsResult result;
+        long validDurations;
+        await using (var statsCmd = conn.CreateCommand())
         {
-            TotalRequests = reader.IsDBNull(0) ? 0 : reader.GetInt64(0),
-            SuccessCount = reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
-            ErrorCount = reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
-            AvgLatencyMs = reader.IsDBNull(3) ? 0 : reader.GetDouble(3)
-        };
+            statsCmd.Transaction = tx;
+            statsCmd.CommandText = $"""
+                SELECT
+                    COUNT(*) as total,
+                    SUM(CASE WHEN StatusCode BETWEEN 200 AND 399 THEN 1 ELSE 0 END) as success,
+                    SUM(CASE WHEN StatusCode >= 400 THEN 1 ELSE 0 END) as errors,
+                    AVG(CASE WHEN ElapsedMs > 0 THEN ElapsedMs ELSE NULL END) as avg_latency,
+                    COUNT(CASE WHEN ElapsedMs > 0 THEN 1 END) as valid_durations
+                FROM proxy_logs_meta
+                WHERE Timestamp >= @from {eventFilter}
+                """;
+            statsCmd.Parameters.AddWithValue("@from", fromTime);
+            await using var reader = await statsCmd.ExecuteReaderAsync(ct);
+            await reader.ReadAsync(ct);
+
+            result = new ProxyLogStatsResult
+            {
+                TotalRequests = reader.IsDBNull(0) ? 0 : reader.GetInt64(0),
+                SuccessCount = reader.IsDBNull(1) ? 0 : reader.GetInt64(1),
+                ErrorCount = reader.IsDBNull(2) ? 0 : reader.GetInt64(2),
+                AvgLatencyMs = reader.IsDBNull(3) ? 0 : reader.GetDouble(3)
+            };
+            validDurations = reader.GetInt64(4);
+        }
 
         var recentMinutesSpan = recentMinutes > 0 ? recentMinutes : 1;
         result.RequestsPerMinute = result.TotalRequests > 0 ? (int)(result.TotalRequests / recentMinutesSpan) : 0;
 
-        if (HasColumn("ElapsedMs") && HasColumn("EventType"))
-        {
-            result.P50LatencyMs = await GetPercentileAsync(conn, fromTime, 0.50, ct);
-            result.P90LatencyMs = await GetPercentileAsync(conn, fromTime, 0.90, ct);
-            result.P99LatencyMs = await GetPercentileAsync(conn, fromTime, 0.99, ct);
-        }
+        if (validDurations > 0 && HasColumn("ElapsedMs") && hasEventType)
+            await ReadPercentilesAsync(conn, tx, fromTime, validDurations, result, ct);
 
+        await tx.CommitAsync(ct);
         return result;
     }
 
@@ -188,28 +194,39 @@ internal sealed class SqliteProxyLogAggregator
             ? instant.UtcTicks
             : null;
 
-    private static async Task<double> GetPercentileAsync(SqliteConnection conn, string fromTime, double percentile, CancellationToken ct)
+    private static async Task ReadPercentilesAsync(SqliteConnection conn, SqliteTransaction tx,
+        string fromTime, long positiveDurationCount, ProxyLogStatsResult result, CancellationToken ct)
     {
-        await using var countCmd = conn.CreateCommand();
-        countCmd.CommandText = """
-            SELECT COUNT(*) FROM proxy_logs_meta
-            WHERE Timestamp >= @from AND EventType = 'ProxyResponse' AND ElapsedMs > 0
-            """;
-        countCmd.Parameters.AddWithValue("@from", fromTime);
-        var total = Convert.ToInt64(await countCmd.ExecuteScalarAsync(ct));
-        if (total == 0) return 0;
+        // Preserve the existing zero-based truncating offsets. SQLite treats
+        // a negative OFFSET as zero, so keep that behavior on cast overflow too.
+        var p50 = Math.Max(0, (int)(positiveDurationCount * 0.50));
+        var p90 = Math.Max(0, (int)(positiveDurationCount * 0.90));
+        var p99 = Math.Max(0, (int)(positiveDurationCount * 0.99));
+        var first = Math.Min(p50, Math.Min(p90, p99));
+        var last = Math.Max(p50, Math.Max(p90, p99));
 
-        var offset = (int)(total * percentile);
+        // A single bounded SQLite sort preserves the largest prior LIMIT/OFFSET
+        // sort bound, rather than ranking/materializing the whole input again.
         await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
             SELECT ElapsedMs FROM proxy_logs_meta
             WHERE Timestamp >= @from AND EventType = 'ProxyResponse' AND ElapsedMs > 0
             ORDER BY ElapsedMs
-            LIMIT 1 OFFSET @off
+            LIMIT @count OFFSET @first
             """;
         cmd.Parameters.AddWithValue("@from", fromTime);
-        cmd.Parameters.AddWithValue("@off", offset);
-        var result = await cmd.ExecuteScalarAsync(ct);
-        return result is DBNull or null ? 0 : Convert.ToDouble(result);
+        cmd.Parameters.AddWithValue("@count", (long)last - first + 1);
+        cmd.Parameters.AddWithValue("@first", first);
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        for (long offset = first; await reader.ReadAsync(ct); offset++)
+        {
+            if (offset != p50 && offset != p90 && offset != p99) continue;
+            var value = reader.IsDBNull(0) ? 0 : Convert.ToDouble(reader.GetValue(0));
+            if (offset == p50) result.P50LatencyMs = value;
+            if (offset == p90) result.P90LatencyMs = value;
+            if (offset == p99) result.P99LatencyMs = value;
+        }
     }
 }
