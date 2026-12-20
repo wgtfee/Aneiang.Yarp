@@ -12,11 +12,19 @@ internal sealed class SqliteProxyLogAggregator
 {
     private readonly SqliteConnectionFactory _connections;
     private readonly SqliteProxyLogBatchWriter _writer;
+    private readonly TimeProvider _timeProvider;
+    private static readonly string[] AlertTimestampFormats =
+    [
+        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
+        "yyyy-MM-dd HH:mm:ss.FFFFFFFK"
+    ];
+    private const long MaxTimestampOffsetTicks = 14 * TimeSpan.TicksPerHour;
 
-    public SqliteProxyLogAggregator(SqliteConnectionFactory connections, SqliteProxyLogBatchWriter writer)
+    public SqliteProxyLogAggregator(SqliteConnectionFactory connections, SqliteProxyLogBatchWriter writer, TimeProvider timeProvider)
     {
         _connections = connections;
         _writer = writer;
+        _timeProvider = timeProvider;
     }
 
     private bool HasColumn(string name) => _writer.MetaColumns.Contains(name);
@@ -140,21 +148,45 @@ internal sealed class SqliteProxyLogAggregator
 
     public async Task<int> GetRecent5xxCountAsync(int minutes, CancellationToken ct)
     {
-        if (!HasColumn("StatusCode")) return 0;
+        if (!HasColumn("StatusCode") || minutes < 0) return 0;
+
+        var toTicks = _timeProvider.GetUtcNow().UtcTicks;
+        var fromTicks = Math.Max(DateTime.MinValue.Ticks, toTicks - TimeSpan.TicksPerMinute * minutes);
+
+        // ISO strings are sortable by wall-clock date, not by instant when offsets differ.
+        // First bound the candidate dates so the timestamp index remains usable. The
+        // supported offsets are at most +/-14 hours, so this coarse range cannot omit
+        // any instant in the exact window. 'Z' sorts after the accepted space/'T'.
+        var firstDate = new DateTime(Math.Max(DateTime.MinValue.Ticks, fromTicks - MaxTimestampOffsetTicks));
+        var lastDate = new DateTime(Math.Min(DateTime.MaxValue.Ticks, toTicks + MaxTimestampOffsetTicks));
 
         await using var conn = _connections.CreateConnection();
         await conn.OpenAsync(ct);
+        conn.CreateFunction<string?, long?>("gateway_alert_utc_ticks", ParseAlertTimestampTicks, isDeterministic: true);
+
         await using var cmd = conn.CreateCommand();
         var eventFilter = HasColumn("EventType") ? "AND EventType = 'ProxyResponse'" : "";
         cmd.CommandText = $"""
             SELECT COUNT(*) FROM proxy_logs_meta
-            WHERE Timestamp >= datetime('now', @mins || ' minutes')
+            WHERE Timestamp >= @firstDate AND Timestamp < @afterLastDate
               AND StatusCode >= 500
               {eventFilter}
+              AND gateway_alert_utc_ticks(Timestamp) BETWEEN @fromTicks AND @toTicks
             """;
-        cmd.Parameters.AddWithValue("@mins", $"-{minutes}");
+        cmd.Parameters.AddWithValue("@firstDate", firstDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("@afterLastDate", lastDate.ToString("yyyy-MM-dd'Z'", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("@fromTicks", fromTicks);
+        cmd.Parameters.AddWithValue("@toTicks", toTicks);
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
     }
+
+    // The old SQLite UTC window treated offsetless timestamp text as UTC. Keep that
+    // convention; retain explicit offsets, and exclude rows with unrecognized text.
+    private static long? ParseAlertTimestampTicks(string? value)
+        => DateTimeOffset.TryParseExact(value, AlertTimestampFormats, CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal, out var instant)
+            ? instant.UtcTicks
+            : null;
 
     private static async Task<double> GetPercentileAsync(SqliteConnection conn, string fromTime, double percentile, CancellationToken ct)
     {

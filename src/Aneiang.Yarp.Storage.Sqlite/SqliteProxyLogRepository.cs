@@ -19,11 +19,17 @@ public sealed class SqliteProxyLogRepository : IProxyLogRepository
     private readonly SqliteProxyLogAggregator _aggregator;
 
     public SqliteProxyLogRepository(SqliteConnectionFactory connections, ILogger<SqliteProxyLogRepository> logger)
+        : this(connections, logger, TimeProvider.System)
+    {
+    }
+
+    internal SqliteProxyLogRepository(SqliteConnectionFactory connections,
+        ILogger<SqliteProxyLogRepository> logger, TimeProvider timeProvider)
     {
         _connections = connections;
         _writer = new SqliteProxyLogBatchWriter(connections, logger);
         _reader = new SqliteProxyLogReader(connections, _writer);
-        _aggregator = new SqliteProxyLogAggregator(connections, _writer);
+        _aggregator = new SqliteProxyLogAggregator(connections, _writer, timeProvider);
     }
 
     public async Task WriteBatchAsync(
