@@ -16,25 +16,34 @@ internal sealed class SqliteProxyLogBatchWriter
     private bool _initialized;
     private readonly SemaphoreSlim _initLock = new(1, 1);
     private HashSet<string> _metaColumns = new(StringComparer.OrdinalIgnoreCase);
-    private string _insertMetaColumns = null!;
-    private string _insertMetaValues = null!;
+    private (string Param, string SqlName, Func<ProxyLogMetaEntity, object?> Read)[] _insertColumns = [];
+    private string[] _insertParameterNames = [];
+    private string _insertMetaSql = null!;
+    private string _insertMetaReturningSql = null!;
 
-    private static readonly (string Param, string SqlName, Func<ProxyLogMetaEntity, bool> HasValue)[] AllMetaColumns =
+    private static readonly (string Param, string SqlName, Func<ProxyLogMetaEntity, object?> Read)[] AllMetaColumns =
     [
-        ("@ts",  "Timestamp",          _ => true),
-        ("@et",  "EventType",          _ => true),
-        ("@lv",  "Level",              _ => true),
-        ("@ri",  "RouteId",            m => m.RouteId != null),
-        ("@ci",  "ClusterId",          m => m.ClusterId != null),
-        ("@mt",  "Method",             m => m.Method != null),
-        ("@up",  "UpstreamPath",       m => m.UpstreamPath != null),
-        ("@sc",  "StatusCode",         _ => true),
-        ("@em",  "ElapsedMs",          _ => true),
-        ("@ti",  "TraceId",            m => m.TraceId != null),
-        ("@hrb", "HasRequestBody",     _ => true),
-        ("@hsb", "HasResponseBody",    _ => true),
-        ("@du",  "DownstreamUrl",      m => m.DownstreamUrl != null),
+        ("@ts",  "Timestamp",          static m => m.Timestamp ?? ""),
+        ("@et",  "EventType",          static m => m.EventType ?? ""),
+        ("@lv",  "Level",              static m => m.Level ?? ""),
+        ("@ri",  "RouteId",            static m => m.RouteId),
+        ("@ci",  "ClusterId",          static m => m.ClusterId),
+        ("@mt",  "Method",             static m => m.Method),
+        ("@up",  "UpstreamPath",       static m => m.UpstreamPath),
+        ("@sc",  "StatusCode",         static m => m.StatusCode),
+        ("@em",  "ElapsedMs",          static m => m.ElapsedMs),
+        ("@ti",  "TraceId",            static m => m.TraceId),
+        ("@hrb", "HasRequestBody",     static m => m.HasRequestBody),
+        ("@hsb", "HasResponseBody",    static m => m.HasResponseBody),
+        ("@du",  "DownstreamUrl",      static m => m.DownstreamUrl),
     ];
+
+    private static readonly string[] BodyParameterNames =
+        ["@mid", "@msg", "@rb", "@rsb", "@rh", "@rsh", "@db", "@exc"];
+    private const string InsertBodySql = """
+        INSERT INTO proxy_logs_body (MetaId, Message, RequestBody, ResponseBody, RequestHeaders, ResponseHeaders, DownstreamBody, Exception)
+        VALUES (@mid, @msg, @rb, @rsb, @rh, @rsh, @db, @exc)
+        """;
 
     public SqliteProxyLogBatchWriter(SqliteConnectionFactory connections, ILogger logger)
     {
@@ -81,35 +90,42 @@ internal sealed class SqliteProxyLogBatchWriter
 
             var assignedIds = new long[bodies.Count];
             int metaIndex = 0, bodyIndex = 0;
-            foreach (var meta in metaEntries)
+            SqliteCommand? plainInsert = null, returningInsert = null, bodyInsert = null;
+            try
             {
-                var hasBody = bodyIndex < bodies.Count && (bodies[bodyIndex].BatchIndex ?? bodyIndex) == metaIndex;
-                await using var cmd = conn.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandTimeout = 30;
-                cmd.CommandText = $"INSERT INTO proxy_logs_meta ({_insertMetaColumns}) VALUES ({_insertMetaValues})";
-                AddMetaParams(cmd, meta);
-                if (hasBody)
+                foreach (var meta in metaEntries)
                 {
-                    cmd.CommandText += " RETURNING Id";
-                    var id = await cmd.ExecuteScalarAsync(ct) is long insertedId
-                        ? insertedId : throw new InvalidOperationException("Expected one inserted metadata id.");
-                    await using var bodyCmd = conn.CreateCommand();
-                    bodyCmd.Transaction = tx;
-                    bodyCmd.CommandTimeout = 30;
-                    bodyCmd.CommandText = """
-                        INSERT INTO proxy_logs_body (MetaId, Message, RequestBody, ResponseBody, RequestHeaders, ResponseHeaders, DownstreamBody, Exception)
-                        VALUES (@mid, @msg, @rb, @rsb, @rh, @rsh, @db, @exc)
-                        """;
-                    AddBodyParams(bodyCmd, bodies[bodyIndex], id);
-                    await bodyCmd.ExecuteNonQueryAsync(ct);
-                    assignedIds[bodyIndex++] = id;
+                    var hasBody = bodyIndex < bodies.Count && (bodies[bodyIndex].BatchIndex ?? bodyIndex) == metaIndex;
+                    var cmd = hasBody
+                        ? returningInsert ??= PrepareCommand(conn, tx, _insertMetaReturningSql, _insertParameterNames, ct)
+                        : plainInsert ??= PrepareCommand(conn, tx, _insertMetaSql, _insertParameterNames, ct);
+
+                    for (var i = 0; i < _insertColumns.Length; i++)
+                        cmd.Parameters[i].Value = _insertColumns[i].Read(meta) ?? DBNull.Value;
+
+                    if (hasBody)
+                    {
+                        var id = await cmd.ExecuteScalarAsync(ct) is long insertedId
+                            ? insertedId : throw new InvalidOperationException("Expected one inserted metadata id.");
+                        bodyInsert ??= PrepareCommand(conn, tx, InsertBodySql, BodyParameterNames, ct);
+                        BindBodyParams(bodyInsert, bodies[bodyIndex], id);
+                        await bodyInsert.ExecuteNonQueryAsync(ct);
+                        assignedIds[bodyIndex++] = id;
+                    }
+                    else
+                    {
+                        await cmd.ExecuteNonQueryAsync(ct);
+                    }
+                    metaIndex++;
                 }
-                else
-                {
-                    await cmd.ExecuteNonQueryAsync(ct);
-                }
-                metaIndex++;
+            }
+            finally
+            {
+                // Statements belong only to this transaction. Release them
+                // before committing or unwinding to the rollback handler.
+                bodyInsert?.Dispose();
+                returningInsert?.Dispose();
+                plainInsert?.Dispose();
             }
 
             if (bodyIndex != bodies.Count || (!indexed && bodies.Count != 0 && bodies.Count != metaIndex))
@@ -140,58 +156,50 @@ internal sealed class SqliteProxyLogBatchWriter
 
         _metaColumns = columns;
 
-        var insertColumns = new List<string>();
-        var insertValues = new List<string>();
-        foreach (var (param, sqlName, _) in AllMetaColumns)
-        {
-            if (columns.Contains(sqlName))
-            {
-                insertColumns.Add(sqlName);
-                insertValues.Add(param);
-            }
-        }
-
-        _insertMetaColumns = string.Join(", ", insertColumns);
-        _insertMetaValues = string.Join(", ", insertValues);
+        _insertColumns = AllMetaColumns.Where(c => columns.Contains(c.SqlName)).ToArray();
+        var columnList = string.Join(", ", _insertColumns.Select(static c => c.SqlName));
+        _insertParameterNames = _insertColumns.Select(static c => c.Param).ToArray();
+        var parameterList = string.Join(", ", _insertParameterNames);
+        _insertMetaSql = $"INSERT INTO proxy_logs_meta ({columnList}) VALUES ({parameterList})";
+        _insertMetaReturningSql = _insertMetaSql + " RETURNING Id";
 
         var missing = AllMetaColumns.Where(c => !columns.Contains(c.SqlName)).Select(c => c.SqlName).ToList();
         if (missing.Count > 0)
             _logger.LogWarning("proxy_logs_meta is missing columns: {Missing}", string.Join(", ", missing));
     }
 
-    private static void AddParamIfColumn(SqliteCommand cmd, HashSet<string> columns, string paramName, string sqlName, object? value)
+    private static SqliteCommand PrepareCommand(SqliteConnection conn, SqliteTransaction tx,
+        string sql, string[] parameters, CancellationToken ct)
     {
-        if (columns.Contains(sqlName))
-            cmd.Parameters.AddWithValue(paramName, value ?? DBNull.Value);
+        ct.ThrowIfCancellationRequested();
+        var cmd = conn.CreateCommand();
+        try
+        {
+            cmd.Transaction = tx;
+            cmd.CommandTimeout = 30;
+            cmd.CommandText = sql;
+            foreach (var name in parameters)
+                cmd.Parameters.AddWithValue(name, DBNull.Value);
+            cmd.Prepare();
+            return cmd;
+        }
+        catch
+        {
+            cmd.Dispose();
+            throw;
+        }
     }
 
-    private void AddMetaParams(SqliteCommand cmd, ProxyLogMetaEntity meta)
+    private static void BindBodyParams(SqliteCommand cmd, ProxyLogBodyEntity body, long metaId)
     {
-        var cols = _metaColumns;
-        AddParamIfColumn(cmd, cols, "@ts",  "Timestamp",          (object?)meta.Timestamp ?? "");
-        AddParamIfColumn(cmd, cols, "@et",  "EventType",          (object?)meta.EventType ?? "");
-        AddParamIfColumn(cmd, cols, "@lv",  "Level",              (object?)meta.Level ?? "");
-        AddParamIfColumn(cmd, cols, "@ri",  "RouteId",            meta.RouteId);
-        AddParamIfColumn(cmd, cols, "@ci",  "ClusterId",          meta.ClusterId);
-        AddParamIfColumn(cmd, cols, "@mt",  "Method",             meta.Method);
-        AddParamIfColumn(cmd, cols, "@up",  "UpstreamPath",       meta.UpstreamPath);
-        AddParamIfColumn(cmd, cols, "@sc",  "StatusCode",         meta.StatusCode);
-        AddParamIfColumn(cmd, cols, "@em",  "ElapsedMs",          meta.ElapsedMs);
-        AddParamIfColumn(cmd, cols, "@ti",  "TraceId",            meta.TraceId);
-        AddParamIfColumn(cmd, cols, "@hrb", "HasRequestBody",     meta.HasRequestBody);
-        AddParamIfColumn(cmd, cols, "@hsb", "HasResponseBody",    meta.HasResponseBody);
-        AddParamIfColumn(cmd, cols, "@du",  "DownstreamUrl",      meta.DownstreamUrl);
-    }
-
-    private static void AddBodyParams(SqliteCommand cmd, ProxyLogBodyEntity body, long metaId)
-    {
-        cmd.Parameters.AddWithValue("@mid", metaId);
-        cmd.Parameters.AddWithValue("@msg", (object?)body.Message ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@rb", (object?)body.RequestBody ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@rsb", (object?)body.ResponseBody ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@rh", (object?)body.RequestHeaders ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@rsh", (object?)body.ResponseHeaders ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@db", (object?)body.DownstreamBody ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@exc", (object?)body.Exception ?? DBNull.Value);
+        // Reset every value, including null fields, on each use.
+        cmd.Parameters[0].Value = metaId;
+        cmd.Parameters[1].Value = (object?)body.Message ?? DBNull.Value;
+        cmd.Parameters[2].Value = (object?)body.RequestBody ?? DBNull.Value;
+        cmd.Parameters[3].Value = (object?)body.ResponseBody ?? DBNull.Value;
+        cmd.Parameters[4].Value = (object?)body.RequestHeaders ?? DBNull.Value;
+        cmd.Parameters[5].Value = (object?)body.ResponseHeaders ?? DBNull.Value;
+        cmd.Parameters[6].Value = (object?)body.DownstreamBody ?? DBNull.Value;
+        cmd.Parameters[7].Value = (object?)body.Exception ?? DBNull.Value;
     }
 }
