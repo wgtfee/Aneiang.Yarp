@@ -37,18 +37,28 @@ public class OperationsPerformanceController : ControllerBase
     }
 
     [HttpGet("traffic")]
-    public IActionResult GetTrafficData([FromQuery] int minutes = 15)
+    public ValueTask<IActionResult> GetTrafficData([FromQuery] int minutes = 15)
     {
         minutes = Math.Clamp(minutes, 1, 60);
-        var data = _memoryCache.GetOrCreate($"ops:traffic:{minutes}", entry =>
-        {
-            entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(10);
-            return ComputeTrafficData(minutes);
-        })!;
+        var key = $"ops:traffic:{minutes}";
+        if (_memoryCache.TryGetValue<TrafficData>(key, out var cached))
+            return new ValueTask<IActionResult>(Ok(new { code = 200, data = cached }));
+
+        return GetUncachedTrafficAsync(minutes, key, HttpContext.RequestAborted);
+    }
+
+    private async ValueTask<IActionResult> GetUncachedTrafficAsync(int minutes, string key, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var entry = _memoryCache.CreateEntry(key);
+        entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(10);
+        var data = await ComputeTrafficDataAsync(minutes, ct);
+        ct.ThrowIfCancellationRequested();
+        entry.Value = data;
         return Ok(new { code = 200, data });
     }
 
-    private TrafficData ComputeTrafficData(int minutes)
+    private async ValueTask<TrafficData> ComputeTrafficDataAsync(int minutes, CancellationToken ct)
     {
         var currentQps = Math.Round(_metrics.ReadGlobal().Count / (double)ProxyTrafficMetrics.WindowSeconds, 2);
         if (_options.LogPersistenceEnabled)
@@ -56,7 +66,7 @@ public class OperationsPerformanceController : ControllerBase
             try
             {
                 var sqlStartTime = DateTime.Now.AddMinutes(-minutes);
-                var buckets = _logRepository.GetTrafficDataAsync(sqlStartTime).GetAwaiter().GetResult();
+                var buckets = await _logRepository.GetTrafficDataAsync(sqlStartTime, ct);
                 if (buckets.Count == 0)
                     return new TrafficData { Labels = new(), Qps = new(), Errors = new(), CurrentQps = currentQps, TimeRange = minutes };
 
@@ -69,33 +79,48 @@ public class OperationsPerformanceController : ControllerBase
                     TimeRange = minutes
                 };
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch { /* fall back to in-memory */ }
         }
 
-        var logSnapshot = _logQuery.GetLogs(_options.LogBufferCapacity);
-        var entries = logSnapshot.Entries.Where(e => e.EventType == LogEventType.ProxyResponse).ToList();
+        ct.ThrowIfCancellationRequested();
+        var snapshot = _logQuery.GetLogs(_options.LogBufferCapacity);
+        return BucketTraffic(snapshot.Entries, minutes, currentQps, DateTime.Now);
+    }
 
-        if (entries.Count == 0)
-            return new TrafficData { Labels = new(), Qps = new(), Errors = new(), CurrentQps = currentQps, TimeRange = minutes };
+    internal static TrafficData BucketTraffic(List<LogEntry> entries, int minutes, double currentQps, DateTime end)
+    {
+        var start = end.AddMinutes(-minutes);
+        var width = TimeSpan.FromMinutes(Math.Max(1, minutes / 30));
+        // The original chart includes a final bucket that starts at end when aligned.
+        var bucketCount = (int)((end.Ticks - start.Ticks) / width.Ticks) + 1;
+        var data = new TrafficData { CurrentQps = currentQps, TimeRange = minutes };
 
-        var endTime = DateTime.Now;
-        var startTime = endTime.AddMinutes(-minutes);
-        var interval = TimeSpan.FromMinutes(Math.Max(1, minutes / 30));
-
-        var labels = new List<string>();
-        var qpsData = new List<int>();
-        var errorData = new List<int>();
-
-        for (var time = startTime; time <= endTime; time = time.Add(interval))
+        foreach (var e in entries)
         {
-            var nextTime = time.Add(interval);
-            var bucket = entries.Where(e => e.Timestamp >= time && e.Timestamp < nextTime).ToList();
-            labels.Add(time.ToString("HH:mm"));
-            qpsData.Add(bucket.Count);
-            errorData.Add(bucket.Count(e => e.StatusCode >= 400));
-        }
+            if (e.EventType != LogEventType.ProxyResponse) continue;
+            // No responses: return empty arrays. Responses outside the window: show zero-filled buckets.
+            if (data.Labels.Count == 0)
+            {
+                data.Labels.EnsureCapacity(bucketCount);
+                data.Qps.EnsureCapacity(bucketCount);
+                data.Errors.EnsureCapacity(bucketCount);
+                for (var i = 0; i < bucketCount; i++)
+                {
+                    data.Labels.Add(start.AddTicks(i * width.Ticks).ToString("HH:mm"));
+                    data.Qps.Add(0);
+                    data.Errors.Add(0);
+                }
+            }
 
-        return new TrafficData { Labels = labels, Qps = qpsData, Errors = errorData, CurrentQps = currentQps, TimeRange = minutes };
+            var delta = e.Timestamp.Ticks - start.Ticks;
+            if (delta < 0) continue;
+            var bucket = delta / width.Ticks;
+            if (bucket >= bucketCount) continue;
+            data.Qps[(int)bucket]++;
+            if (e.StatusCode >= 400) data.Errors[(int)bucket]++;
+        }
+        return data;
     }
 
     [HttpGet("top-issues")]
@@ -185,7 +210,7 @@ public class OperationsPerformanceController : ControllerBase
         return sorted[lower] + (sorted[upper] - sorted[lower]) * (idx - lower);
     }
 
-    private class TrafficData
+    internal class TrafficData
     {
         public List<string> Labels { get; set; } = new();
         // Compatibility field: historical diagnostic-log counts per chart bucket, not a live rate.
