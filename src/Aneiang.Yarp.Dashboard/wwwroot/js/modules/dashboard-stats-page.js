@@ -85,25 +85,55 @@
             }
         },
 
+        setChart: function(key, canvas, type, labels, values, createConfig) {
+            const chart = this[key];
+            if (chart?.canvas === canvas && chart.config?.type === type && chart.data?.datasets?.length === 1 &&
+                    typeof chart.update === 'function') {
+                // Refresh previously created a clean chart, so don't retain hover or hidden pie slices.
+                chart.stop();
+                chart.setActiveElements([]);
+                chart.tooltip?.setActiveElements([], { x: 0, y: 0 });
+                if (type === 'doughnut') {
+                    labels.forEach((_, index) => {
+                        if (!chart.getDataVisibility(index)) chart.toggleDataVisibility(index);
+                    });
+                }
+                chart.data.labels = labels;
+                chart.data.datasets[0].data = values;
+                chart.update();
+                return;
+            }
+
+            this.destroyChart(key);
+            this[key] = new Chart(canvas, createConfig());
+        },
+
+        destroyChart: function(key) {
+            const chart = this[key];
+            this[key] = null;
+            chart?.destroy();
+        },
+
         renderQpsChart: function(data) {
             const ctx = document.getElementById('qps-chart');
             if (!ctx) return;
-            if (this.qpsChart) this.qpsChart.destroy();
-            this.qpsChart = null;
             ctx.hidden = false; ctx.parentElement.querySelector('[data-chart-empty]')?.remove();
 
             if (!data || !data.labels || data.labels.length === 0) {
+                this.destroyChart('qpsChart');
                 this.chartEmpty(ctx, __('stats.noTraffic'));
                 return;
             }
 
-            this.qpsChart = new Chart(ctx, {
+            const labels = this.formatLabels(data.labels);
+            const values = data.qps || [];
+            this.setChart('qpsChart', ctx, 'line', labels, values, () => ({
                 type: 'line',
                 data: {
-                    labels: this.formatLabels(data.labels),
+                    labels,
                     datasets: [{
                         label: 'QPS',
-                        data: data.qps || [],
+                        data: values,
                         borderColor: '#6366f1',
                         backgroundColor: 'rgba(99, 102, 241, 0.08)',
                         fill: true,
@@ -146,14 +176,12 @@
                         }
                     }
                 }
-            });
+            }));
         },
 
         renderLatencyChart: function(data) {
             const ctx = document.getElementById('latency-chart');
             if (!ctx) return;
-            if (this.latencyChart) this.latencyChart.destroy();
-            this.latencyChart = null;
             ctx.hidden = false; ctx.parentElement.querySelector('[data-chart-empty]')?.remove();
 
             const p50 = data.p50 || 0;
@@ -161,17 +189,20 @@
             const p99 = data.p99 || 0;
 
             if (p50 === 0 && p90 === 0 && p99 === 0) {
+                this.destroyChart('latencyChart');
                 this.chartEmpty(ctx, __('stats.noLatency'));
                 return;
             }
 
-            this.latencyChart = new Chart(ctx, {
+            const labels = ['P50', 'P90', 'P99'];
+            const values = [p50, p90, p99];
+            this.setChart('latencyChart', ctx, 'bar', labels, values, () => ({
                 type: 'bar',
                 data: {
-                    labels: ['P50', 'P90', 'P99'],
+                    labels,
                     datasets: [{
                         label: '\u5ef6\u8fdf (ms)',
-                        data: [p50, p90, p99],
+                        data: values,
                         backgroundColor: ['rgba(34,197,94,0.7)', 'rgba(245,158,11,0.7)', 'rgba(239,68,68,0.7)'],
                         borderColor: ['#22c55e', '#f59e0b', '#ef4444'],
                         borderWidth: 1,
@@ -207,17 +238,16 @@
                         }
                     }
                 }
-            });
+            }));
         },
 
         renderErrorChart: function(data) {
             const ctx = document.getElementById('error-chart');
             if (!ctx) return;
-            if (this.errorChart) this.errorChart.destroy();
-            this.errorChart = null;
             ctx.hidden = false; ctx.parentElement.querySelector('[data-chart-empty]')?.remove();
 
             if (!data || !data.labels || data.labels.length === 0) {
+                this.destroyChart('errorChart');
                 this.chartEmpty(ctx, __('stats.noErrors'));
                 return;
             }
@@ -240,13 +270,15 @@
                 badge.className = avgErr > 5 ? 'badge bg-danger small' : avgErr > 1 ? 'badge bg-warning small' : 'badge bg-success small';
             }
 
-            this.errorChart = new Chart(ctx, {
+            const labels = this.formatLabels(data.labels);
+            const values = errorRates;
+            this.setChart('errorChart', ctx, 'line', labels, values, () => ({
                 type: 'line',
                 data: {
-                    labels: this.formatLabels(data.labels),
+                    labels,
                     datasets: [{
                         label: '\u9519\u8bef\u7387 (%)',
-                        data: errorRates,
+                        data: values,
                         borderColor: '#ef4444',
                         backgroundColor: 'rgba(239,68,68,0.06)',
                         fill: true,
@@ -290,18 +322,17 @@
                         }
                     }
                 }
-            });
+            }));
         },
 
         renderStatusChart: function(data) {
             const ctx = document.getElementById('status-chart');
             if (!ctx) return;
-            if (this.statusChart) this.statusChart.destroy();
-            this.statusChart = null;
             ctx.hidden = false; ctx.parentElement.querySelector('[data-chart-empty]')?.remove();
 
             const codes = data.statusCodes || [];
             if (!codes.length) {
+                this.destroyChart('statusChart');
                 this.chartEmpty(ctx, __('stats.noStatusCodes'));
                 return;
             }
@@ -318,16 +349,19 @@
 
             const total = count2xx + count3xx + count4xx + count5xx;
             if (total === 0) {
+                this.destroyChart('statusChart');
                 this.chartEmpty(ctx, __('stats.noStatusCodes'));
                 return;
             }
 
-            this.statusChart = new Chart(ctx, {
+            const labels = ['2xx \u6210\u529f', '3xx \u91cd\u5b9a\u5411', '4xx \u5ba2\u6237\u7aef\u9519\u8bef', '5xx \u670d\u52a1\u7aef\u9519\u8bef'];
+            const values = [count2xx, count3xx, count4xx, count5xx];
+            this.setChart('statusChart', ctx, 'doughnut', labels, values, () => ({
                 type: 'doughnut',
                 data: {
-                    labels: ['2xx \u6210\u529f', '3xx \u91cd\u5b9a\u5411', '4xx \u5ba2\u6237\u7aef\u9519\u8bef', '5xx \u670d\u52a1\u7aef\u9519\u8bef'],
+                    labels,
                     datasets: [{
-                        data: [count2xx, count3xx, count4xx, count5xx],
+                        data: values,
                         backgroundColor: ['#22c55e', '#3b82f6', '#f59e0b', '#ef4444'],
                         borderWidth: 0,
                         hoverOffset: 6
@@ -361,6 +395,8 @@
                             callbacks: {
                                 label: ctx => {
                                     const val = ctx.parsed || 0;
+                                    const [ok, redirect, clientError, serverError] = ctx.dataset.data;
+                                    const total = ok + redirect + clientError + serverError;
                                     const pct = total > 0 ? ((val / total) * 100).toFixed(1) : 0;
                                     return ' ' + val.toLocaleString() + ' (' + pct + '%)';
                                 }
@@ -368,7 +404,7 @@
                         }
                     }
                 }
-            });
+            }));
         },
 
         renderTopRoutes: function(routes, total) {
@@ -471,8 +507,7 @@
             this.stopAutoRefresh();
             this.scope?.destroy();
             this.initialized = false;
-            [this.qpsChart, this.latencyChart, this.errorChart, this.statusChart].forEach(c => c && c.destroy());
-            this.qpsChart = this.latencyChart = this.errorChart = this.statusChart = null;
+            ['qpsChart', 'latencyChart', 'errorChart', 'statusChart'].forEach(key => this.destroyChart(key));
         }
     };
 
