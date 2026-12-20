@@ -105,9 +105,10 @@ internal sealed class DashboardRouteQueryService : IDashboardRouteQueryService
                             .ToList();
                     }
 
-                    var dynRoute = dynConfig?.Routes.FirstOrDefault(dr =>
-                        string.Equals(dr.Config.RouteId, r.RouteId, StringComparison.OrdinalIgnoreCase));
-                    if (dynRoute != null)
+                    // Reuse the same case-insensitive index used by the mapper.
+                    if (r.RouteId is { } routeId &&
+                        dynamicRoutes?.TryGetValue(routeId, out var dynRoute) == true &&
+                        dynRoute.Config.RouteId is not null)
                     {
                         routeSources[r.RouteId] = dynRoute.Source;
                     }
