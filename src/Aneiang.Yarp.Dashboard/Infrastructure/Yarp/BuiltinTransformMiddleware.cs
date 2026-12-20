@@ -20,13 +20,10 @@ internal sealed class BuiltinTransformMiddleware : GatewayMiddlewareBase
         _options = options.Value;
     }
 
-    public async Task InvokeAsync(HttpContext context)
+    public Task InvokeAsync(HttpContext context)
     {
         if (IsDashboardRequest(context))
-        {
-            await Next(context);
-            return;
-        }
+            return Next(context);
 
         // Add X-Request-Id if not present
         if (_options.EnableRequestIdHeader &&
@@ -48,43 +45,36 @@ internal sealed class BuiltinTransformMiddleware : GatewayMiddlewareBase
             }
         }
 
-        await Next(context);
-
-        // Remove Server header
-        if (_options.RemoveServerHeader)
+        // A downstream handler can commit headers or flush a stream before it
+        // returns. Register now; OnStarting runs after lower callbacks (LIFO).
+        if (_options.RemoveServerHeader || _options.RemovePoweredByHeader || _options.AddResponseHeaders != null)
         {
-            context.Response.OnStarting(() =>
+            context.Response.OnStarting(static state =>
             {
-                context.Response.Headers.Remove("Server");
-                return Task.CompletedTask;
-            });
-        }
+                var (response, options) = ((HttpResponse, BuiltinTransformOptions))state;
+                var headers = response.Headers;
 
-        // Remove X-Powered-By header
-        if (_options.RemovePoweredByHeader)
-        {
-            context.Response.OnStarting(() =>
-            {
-                context.Response.Headers.Remove("X-Powered-By");
-                return Task.CompletedTask;
-            });
-        }
-
-        // Add custom response headers
-        if (_options.AddResponseHeaders != null)
-        {
-            context.Response.OnStarting(() =>
-            {
-                foreach (var (key, value) in _options.AddResponseHeaders)
+                // Configured defaults never overwrite an existing value. Removals
+                // come last, including if the configured defaults name those headers.
+                if (options.AddResponseHeaders is { } additions)
                 {
-                    if (!context.Response.Headers.ContainsKey(key))
+                    foreach (var (key, value) in additions)
                     {
-                        context.Response.Headers[key] = value;
+                        if (!headers.ContainsKey(key))
+                            headers[key] = value;
                     }
                 }
+
+                if (options.RemoveServerHeader)
+                    headers.Remove("Server");
+                if (options.RemovePoweredByHeader)
+                    headers.Remove("X-Powered-By");
+
                 return Task.CompletedTask;
-            });
+            }, (context.Response, _options));
         }
+
+        return Next(context);
     }
 }
 
