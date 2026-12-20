@@ -57,7 +57,7 @@ public class DynamicYarpConfigService : IDynamicYarpConfigService, IHostedServic
     /// <summary>
     /// Initializes a new instance of the <see cref="DynamicYarpConfigService"/> class.
     /// </summary>
-    async Task IHostedService.StartAsync(CancellationToken cancellationToken) => await LoadDynamicConfigAsync();
+    Task IHostedService.StartAsync(CancellationToken cancellationToken) => LoadDynamicConfigAsync(cancellationToken);
 
     /// <summary>
     /// Stops the hosted service.
@@ -67,11 +67,30 @@ public class DynamicYarpConfigService : IDynamicYarpConfigService, IHostedServic
     /// <summary>
     /// Loads the dynamic configuration from persistence on startup.
     /// </summary>
-    private async Task LoadDynamicConfigAsync()
+    private async Task LoadDynamicConfigAsync(CancellationToken cancellationToken)
     {
+        GatewayDynamicConfig loaded;
         try
         {
-            _state.Config = await _persister.LoadAsync();
+            cancellationToken.ThrowIfCancellationRequested();
+            loaded = await _persister.LoadAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Serving from a partial or static-only working set would also allow
+            // subsequent mutations against an untrusted view. Fail host startup instead.
+            _logger.LogCritical(ex, "Gateway startup stopped: persisted configuration could not be read. Startup reconciliation was not attempted.");
+            throw;
+        }
+
+        try
+        {
+            _state.Config = loaded;
             await MarkStaticConfigAsync();
             _publisher.Publish(_state.Config, _state.Version);
             _logger.LogInformation("Loaded {RouteCount} routes and {ClusterCount} clusters (dynamic + static) on startup",

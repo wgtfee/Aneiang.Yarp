@@ -27,37 +27,31 @@ internal class DynamicConfigPersister : IDynamicConfigPersister
     }
 
     /// <inheritdoc />
-    public async Task<GatewayDynamicConfig> LoadAsync()
+    public async Task<GatewayDynamicConfig> LoadAsync(CancellationToken cancellationToken)
     {
-        try
-        {
-            var routeEntities = await _routeRepo.GetAllRoutesAsync();
-            var clusterEntities = await _clusterRepo.GetAllClustersAsync();
+        // Never substitute an empty snapshot for a failed read: startup reconciliation
+        // treats its input as authoritative and may delete rows that are not in it.
+        var routeEntities = await _routeRepo.GetAllRoutesAsync(cancellationToken);
+        var clusterEntities = await _clusterRepo.GetAllClustersAsync(cancellationToken);
 
-            var config = new GatewayDynamicConfig
+        var config = new GatewayDynamicConfig
+        {
+            Routes = routeEntities.ToRouteConfigs()
+        };
+
+        foreach (var clusterEntity in clusterEntities)
+        {
+            var cluster = clusterEntity.ToClusterConfig();
+            var destEntities = await _clusterRepo.GetDestinationsAsync(clusterEntity.ClusterId, cancellationToken);
+            cluster.Config = cluster.Config with
             {
-                Routes = routeEntities.ToRouteConfigs()
+                Destinations = destEntities.ToDestinations()
+                    .ToDictionary(d => d.Key, d => new DestinationConfig { Address = d.Value })
             };
-
-            foreach (var clusterEntity in clusterEntities)
-            {
-                var cluster = clusterEntity.ToClusterConfig();
-                var destEntities = await _clusterRepo.GetDestinationsAsync(clusterEntity.ClusterId);
-                cluster.Config = cluster.Config with
-                {
-                    Destinations = destEntities.ToDestinations()
-                        .ToDictionary(d => d.Key, d => new DestinationConfig { Address = d.Value })
-                };
-                config.Clusters.Add(cluster);
-            }
-
-            return config;
+            config.Clusters.Add(cluster);
         }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to load config from repository, starting with empty config");
-            return new GatewayDynamicConfig();
-        }
+
+        return config;
     }
 
     /// <inheritdoc />

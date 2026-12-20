@@ -9,7 +9,7 @@ namespace Aneiang.Yarp.Services;
 internal interface IDynamicConfigPersister
 {
     /// <summary>Load the full dynamic config from repository.</summary>
-    Task<GatewayDynamicConfig> LoadAsync();
+    Task<GatewayDynamicConfig> LoadAsync(CancellationToken cancellationToken);
 
     /// <summary>
     /// Persist the entire config to repository. Deletes stale DB rows not present in the
