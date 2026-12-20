@@ -45,18 +45,32 @@ public class OperationsAlertController : ControllerBase
         _options = options.Value;
     }
 
+    private const string AlertSummaryCacheKey = "ops:alert-summary";
+
     [HttpGet("alert-summary")]
-    public IActionResult GetAlertSummary()
+    public ValueTask<IActionResult> GetAlertSummary()
     {
-        var data = _memoryCache.GetOrCreate("ops:alert-summary", entry =>
-        {
-            entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(10);
-            return ComputeAlertSummary();
-        })!;
-        return Ok(new { code = 200, data });
+        if (_memoryCache.TryGetValue<AlertSummaryData>(AlertSummaryCacheKey, out var data))
+            return new ValueTask<IActionResult>(AlertResponse(data));
+
+        return ReadUncachedAlertSummaryAsync(HttpContext.RequestAborted);
     }
 
-    private AlertSummaryData ComputeAlertSummary()
+    private async ValueTask<IActionResult> ReadUncachedAlertSummaryAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var entry = _memoryCache.CreateEntry(AlertSummaryCacheKey);
+        entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(10);
+        var data = await ComputeAlertSummaryAsync(cancellationToken);
+        // A disconnected caller must not publish a fallback or partial result to the shared cache.
+        cancellationToken.ThrowIfCancellationRequested();
+        entry.Value = data;
+        return AlertResponse(data);
+    }
+
+    private IActionResult AlertResponse(AlertSummaryData? data) => Ok(new { code = 200, data });
+
+    private async ValueTask<AlertSummaryData> ComputeAlertSummaryAsync(CancellationToken cancellationToken)
     {
         var clusters = _clusterQuery.GetClusters();
         int unhealthyCount = 0;
@@ -82,7 +96,8 @@ public class OperationsAlertController : ControllerBase
         int recentErrors;
         if (_options.LogPersistenceEnabled)
         {
-            try { recentErrors = _logRepository.GetRecent5xxCountAsync(5).GetAwaiter().GetResult(); }
+            try { recentErrors = await _logRepository.GetRecent5xxCountAsync(5, cancellationToken); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch { recentErrors = (int)total5xx; }
         }
         else
