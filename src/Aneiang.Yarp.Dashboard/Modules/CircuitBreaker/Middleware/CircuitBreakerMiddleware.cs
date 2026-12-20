@@ -67,7 +67,6 @@ public sealed class CircuitBreakerMiddleware : GatewayMiddlewareBase
 
         var proxyFeature = context.Features.Get<IReverseProxyFeature>();
         var clusterId = proxyFeature?.Route?.Config?.ClusterId;
-        var destinationId = proxyFeature?.ProxiedDestination?.DestinationId;
 
         if (string.IsNullOrEmpty(clusterId))
         {
@@ -75,15 +74,17 @@ public sealed class CircuitBreakerMiddleware : GatewayMiddlewareBase
             return;
         }
 
-        var clusterUid = ResolveClusterUid(clusterId);
-        var circuitKey = InMemoryCircuitStateStore.BuildCircuitKey(clusterUid, clusterId, destinationId);
-
-        var cbConfig = GetClusterCircuitBreakerConfig(clusterId);
-        if (cbConfig == null || !cbConfig.Enabled)
+        // Use one live cluster lookup so the key and policy come from the same record.
+        var cluster = FindDynamicCluster(clusterId);
+        if (cluster is null || cluster.CircuitBreaker is not { Enabled: true } cbConfig)
         {
             await Next(context);
             return;
         }
+
+        var clusterUid = cluster.ClusterUid;
+        var destinationId = proxyFeature?.ProxiedDestination?.DestinationId;
+        var circuitKey = InMemoryCircuitStateStore.BuildCircuitKey(clusterUid, clusterId, destinationId);
 
         var effectiveOptions = InMemoryCircuitStateStore.ToOptions(cbConfig, _options.MaxCircuitCount);
 
@@ -180,15 +181,9 @@ public sealed class CircuitBreakerMiddleware : GatewayMiddlewareBase
         }
     }
 
-    private CircuitBreakerConfig? GetClusterCircuitBreakerConfig(string clusterId)
-    {
-        var dynConfig = _yarpConfig.GetDynamicConfig();
-        return dynConfig?.Clusters.FirstOrDefault(c =>
-            string.Equals(c.Config.ClusterId, clusterId, StringComparison.OrdinalIgnoreCase))
-            ?.CircuitBreaker;
-    }
-
-
+    private DynamicClusterConfig? FindDynamicCluster(string clusterId) =>
+        _yarpConfig.GetDynamicConfig()?.Clusters.FirstOrDefault(c =>
+            string.Equals(c.Config.ClusterId, clusterId, StringComparison.OrdinalIgnoreCase));
 
     private void UpdateCircuitState(CircuitState state, string circuitKey, int statusCode, CircuitBreakerConfig cbConfig)
     {
