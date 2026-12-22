@@ -76,6 +76,36 @@ public sealed class ProxyLogPagingTests
     }
 
     [Fact]
+    public async Task HistoryCountsSurvivingRowsAndHonorsActiveFilters()
+    {
+        await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        var cs = $"Data Source=count-{Guid.NewGuid():N};Mode=Memory;Cache=Shared;Pooling=False";
+        await using var keeper = new SqliteConnection(cs);
+        await keeper.OpenAsync();
+        var factory = new SqliteConnectionFactory(Options.Create(new StorageOptions { Sqlite = new() { ConnectionString = cs } }), services);
+        var repo = new SqliteProxyLogRepository(factory, NullLogger<SqliteProxyLogRepository>.Instance);
+        Assert.Equal(0, (await repo.SearchAsync(1, 2)).TotalCount);
+        var rows = Enumerable.Range(0, 5).Select(i => new ProxyLogMetaEntity {
+            Timestamp = $"2026-12-22T00:00:0{i}Z", TraceId = $"test-{i}",
+            RouteId = i % 2 == 0 ? "even" : "odd", EventType = "ProxyResponse", Level = "Information"
+        });
+        await repo.WriteBatchAsync(rows, []);
+        await using var delete = keeper.CreateCommand();
+        delete.CommandText = "DELETE FROM proxy_logs_meta WHERE TraceId = 'test-2'";
+        Assert.Equal(1, await delete.ExecuteNonQueryAsync());
+
+        var full = await repo.SearchAsync(1, 2);
+        Assert.Equal(4, full.TotalCount);
+        Assert.Equal(new[] { "test-4", "test-3" }, full.Items.Select(x => x.TraceId));
+        var filtered = await repo.SearchAsync(1, 2, routeId: "even");
+        Assert.Equal(2, filtered.TotalCount);
+        Assert.Equal(new[] { "test-4", "test-0" }, filtered.Items.Select(x => x.TraceId));
+        var missing = await repo.SearchAsync(1, 2, routeId: "even", keyword: "test-1");
+        Assert.Equal(0, missing.TotalCount);
+        Assert.Empty(missing.Items);
+    }
+
+    [Fact]
     public void WraparoundReportsPhysicalBufferAndOnlyPagesVisibleRecords()
     {
         var opts = Options.Create(new DashboardOptions { EnableProxyLogging = true, LogBufferCapacity = 17 });

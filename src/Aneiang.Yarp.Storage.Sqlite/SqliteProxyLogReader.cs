@@ -8,6 +8,7 @@ namespace Aneiang.Yarp.Storage.Sqlite;
 /// </summary>
 internal sealed class SqliteProxyLogReader
 {
+    private const string AllRows = "1=1";
     private readonly SqliteConnectionFactory _connections;
     private readonly SqliteProxyLogBatchWriter _writer; // for MetaColumns access
 
@@ -56,7 +57,10 @@ internal sealed class SqliteProxyLogReader
         var paramList = BuildSearchParams(routeId, clusterId, level, statusCodeMin, statusCodeMax, startTime, endTime, keyword, eventType);
 
         await using var countCmd = conn.CreateCommand();
-        countCmd.CommandText = $"SELECT COUNT(*) FROM proxy_logs_meta WHERE {where}";
+        // With no predicate SQLite can count b-tree entries without visiting every log row.
+        countCmd.CommandText = where == AllRows
+            ? "SELECT COUNT(*) FROM proxy_logs_meta"
+            : $"SELECT COUNT(*) FROM proxy_logs_meta WHERE {where}";
         foreach (var p in paramList) countCmd.Parameters.Add(p);
         var totalCount = Convert.ToInt32(await countCmd.ExecuteScalarAsync(ct));
 
@@ -138,7 +142,7 @@ internal sealed class SqliteProxyLogReader
         DateTime? startTime, DateTime? endTime,
         string? keyword, string? eventType)
     {
-        var conditions = new List<string> { "1=1" };
+        var conditions = new List<string> { AllRows };
         if (routeId != null && HasColumn("RouteId")) conditions.Add("RouteId = @ri");
         if (clusterId != null && HasColumn("ClusterId")) conditions.Add("ClusterId = @ci");
         if (level != null) conditions.Add("Level = @lv");
