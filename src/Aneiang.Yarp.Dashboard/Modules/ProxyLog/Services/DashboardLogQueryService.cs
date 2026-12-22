@@ -68,12 +68,9 @@ internal sealed class DashboardLogQueryService : IDashboardLogQueryService
             };
         }
 
-        var snapshot = _logStore.GetRecent(_options.LogBufferCapacity);
-        var total = snapshot.BufferSize;
-        snapshot.Entries = snapshot.Entries
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .ToList();
+        var visibleLimit = Math.Max(1, _options.LogBufferCapacity);
+        var snapshot = _logStore.GetRecentSlice((page - 1L) * pageSize, pageSize, visibleLimit);
+        var total = Math.Min(snapshot.BufferSize, visibleLimit);
         snapshot.Page = page;
         snapshot.PageSize = pageSize;
         snapshot.Total = total;

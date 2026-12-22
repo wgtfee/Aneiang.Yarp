@@ -60,7 +60,7 @@ internal sealed class SqliteProxyLogReader
         foreach (var p in paramList) countCmd.Parameters.Add(p);
         var totalCount = Convert.ToInt32(await countCmd.ExecuteScalarAsync(ct));
 
-        var offset = (page - 1) * pageSize;
+        var offset = (page - 1L) * pageSize;
         await using var dataCmd = conn.CreateCommand();
         dataCmd.CommandText = $"SELECT * FROM proxy_logs_meta WHERE {where} ORDER BY Timestamp DESC LIMIT @lim OFFSET @off";
         dataCmd.Parameters.AddWithValue("@lim", pageSize);

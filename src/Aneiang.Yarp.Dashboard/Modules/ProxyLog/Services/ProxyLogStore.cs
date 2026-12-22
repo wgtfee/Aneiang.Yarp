@@ -63,14 +63,21 @@ public sealed class ProxyLogStore : IProxyLogStore
         ProxyLogStoreExtensions.NotifySubscribers(this, entry);
     }
 
-    public ProxyLogStoreSnapshot GetRecent(int count = 200)
+    public ProxyLogStoreSnapshot GetRecent(int count = 200) =>
+        GetRecentSlice(0, Math.Max(1, count), int.MaxValue);
+
+    internal ProxyLogStoreSnapshot GetRecentSlice(long offset, int count, int visibleLimit)
     {
         lock (_ringGate)
         {
-            var take = Math.Min(_count, Math.Max(1, count));
+            // Keep the page and its metadata in the same snapshot. A rounded-up
+            // physical ring may contain more records than the configured visibility.
+            var visible = Math.Min(_count, Math.Max(1, visibleLimit));
+            var start = (int)Math.Min(offset, visible);
+            var take = Math.Min(count, visible - start);
             var entries = new List<LogEntry>(take);
             for (var i = 0; i < take; i++)
-                entries.Add(_buffer[(_head - 1 - i) & _bufferMask]!);
+                entries.Add(_buffer[(_head - 1 - start - i) & _bufferMask]!);
 
             return new ProxyLogStoreSnapshot
             {
