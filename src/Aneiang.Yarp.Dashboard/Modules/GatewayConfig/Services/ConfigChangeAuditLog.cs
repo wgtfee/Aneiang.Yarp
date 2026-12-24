@@ -60,7 +60,7 @@ public class ConfigChangeAuditLog : IConfigChangeAuditLog
             var persisted = await _auditRepo.GetAuditLogsAsync(MaxCapacity);
             foreach (var entity in persisted)
             {
-                _entries.Enqueue(entity.ToConfigChangeAudit());
+                _entries.Enqueue(ToRedactedAudit(entity));
                 Interlocked.Increment(ref _totalCount);
             }
             _logger.LogDebug("Loaded {Count} audit entries from repository", persisted.Count);
@@ -88,6 +88,9 @@ public class ConfigChangeAuditLog : IConfigChangeAuditLog
     {
         EnsureLoaded();
 
+        // Use the same error-message policy for the live queue and the persisted audit.
+        // Do not mutate the caller's record, or read from it in the background writer.
+        entry = SnapshotAudit(entry);
         _entries.Enqueue(entry);
         var count = Interlocked.Increment(ref _totalCount);
 
@@ -213,8 +216,37 @@ public class ConfigChangeAuditLog : IConfigChangeAuditLog
     public async Task<IReadOnlyList<ConfigChangeAudit>> GetByTargetAsync(string target, int count = 50)
     {
         var entities = await _auditRepo.GetAuditLogsByTargetAsync(target, count);
-        return entities.ToConfigChangeAudits();
+        return entities.Select(ToRedactedAudit).ToList();
     }
+
+    // Redact only the error field here. Before/After retain their existing audit semantics.
+    private static string? RedactError(string? error) =>
+        error is null ? null : SafeErrorMessages.Redact(error);
+
+    private static ConfigChangeAudit ToRedactedAudit(AuditLogEntity entity)
+    {
+        var audit = entity.ToConfigChangeAudit();
+        audit.ErrorMessage = RedactError(audit.ErrorMessage);
+        return audit;
+    }
+
+    private static ConfigChangeAudit SnapshotAudit(ConfigChangeAudit audit) => new()
+    {
+        Id = audit.Id,
+        Action = audit.Action,
+        Target = audit.Target,
+        TargetType = audit.TargetType,
+        TargetUid = audit.TargetUid,
+        TargetKeySnapshot = audit.TargetKeySnapshot,
+        TargetDisplayNameSnapshot = audit.TargetDisplayNameSnapshot,
+        Operator = audit.Operator,
+        ClientIp = audit.ClientIp,
+        Before = audit.Before,
+        After = audit.After,
+        Success = audit.Success,
+        ErrorMessage = RedactError(audit.ErrorMessage),
+        Timestamp = audit.Timestamp
+    };
 
     /// <inheritdoc />
     public bool TryDequeuePendingNotification(out PendingNotification notification)
