@@ -266,8 +266,11 @@ public sealed class SqliteNotificationRepository : INotificationRepository
         AddWhereParams(countCmd, eventType, severity, dateStart, dateEnd);
         var total = Convert.ToInt32(await countCmd.ExecuteScalarAsync(ct));
 
+        var offset = ((long)page - 1) * pageSize;
+        if (page > 0 && pageSize > 0 && offset >= total)
+            return ([], total);
+
         await using var cmd = conn.CreateCommand();
-        var offset = (page - 1) * pageSize;
         cmd.CommandText = $"""
             SELECT * FROM notification_history{where}
             ORDER BY timestamp DESC
