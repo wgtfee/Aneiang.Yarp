@@ -7,6 +7,8 @@ namespace Aneiang.Yarp.Storage.Sqlite;
 /// <summary>SQLite implementation of <see cref="IAuditLogRepository"/>.</summary>
 public sealed class SqliteAuditLogRepository : IAuditLogRepository
 {
+    // Explicit projection keeps row mapping independent of the physical order of added columns.
+    private const string ReadColumns = "id, action, target, target_type, operator, client_ip, before_data, after_data, success, error_message, timestamp, target_uid, target_key_snapshot, target_display_name_snapshot";
     private readonly SqliteConnectionFactory _connections;
     private bool _initialized;
     private readonly SemaphoreSlim _initLock = new(1, 1);
@@ -37,7 +39,7 @@ public sealed class SqliteAuditLogRepository : IAuditLogRepository
         await using var conn = _connections.CreateConnection();
         await conn.OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT * FROM config_audit_logs ORDER BY timestamp DESC LIMIT @limit";
+        cmd.CommandText = $"SELECT {ReadColumns} FROM config_audit_logs ORDER BY timestamp DESC LIMIT @limit";
         cmd.Parameters.AddWithValue("@limit", limit);
         var list = new List<AuditLogEntity>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -51,7 +53,7 @@ public sealed class SqliteAuditLogRepository : IAuditLogRepository
         await using var conn = _connections.CreateConnection();
         await conn.OpenAsync(ct);
         await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT * FROM config_audit_logs WHERE target = @target ORDER BY timestamp DESC LIMIT @limit";
+        cmd.CommandText = $"SELECT {ReadColumns} FROM config_audit_logs WHERE target = @target ORDER BY timestamp DESC LIMIT @limit";
         cmd.Parameters.AddWithValue("@target", target);
         cmd.Parameters.AddWithValue("@limit", limit);
         var list = new List<AuditLogEntity>();
@@ -113,6 +115,9 @@ public sealed class SqliteAuditLogRepository : IAuditLogRepository
         AfterData = r.IsDBNull(7) ? null : r.GetString(7),
         Success = r.GetInt32(8) == 1,
         ErrorMessage = r.IsDBNull(9) ? null : r.GetString(9),
-        Timestamp = DateTime.Parse(r.GetString(10), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)
+        Timestamp = DateTime.Parse(r.GetString(10), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
+        TargetUid = r.IsDBNull(11) ? null : r.GetString(11),
+        TargetKeySnapshot = r.IsDBNull(12) ? null : r.GetString(12),
+        TargetDisplayNameSnapshot = r.IsDBNull(13) ? null : r.GetString(13)
     };
 }
