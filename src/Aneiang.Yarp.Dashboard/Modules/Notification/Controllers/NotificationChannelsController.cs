@@ -68,6 +68,16 @@ public class NotificationChannelsController : ControllerBase
     [HttpPut("{id}")]
     public async Task<IActionResult> UpdateChannel(string id, [FromBody] ChannelRequest request)
     {
+        if (_repository is IVersionedNotificationChannels versioned)
+        {
+            var type = Enum.TryParse<NotificationChannelType>(request.Type, true, out var parsed)
+                ? (NotificationChannelType?)parsed : null;
+            if (!await versioned.UpdateLegacyChannelAsync(id, type, request.Name, request.Url, request.Secret, request.Enabled))
+                return NotFound(new { code = 404, message = "Channel not found" });
+            _notificationService.InvalidateCache();
+            return Ok(new { code = 200, message = "Channel updated" });
+        }
+
         var existing = await _repository.GetChannelAsync(id);
         if (existing == null)
             return NotFound(new { code = 404, message = "Channel not found" });

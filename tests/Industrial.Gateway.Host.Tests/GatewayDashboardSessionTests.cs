@@ -82,6 +82,9 @@ public sealed class GatewayDashboardSessionTests
     [InlineData("/platform/api/settings/database")]
     [InlineData("/platform/api/ai/settings")]
     [InlineData("/platform/api/notifications/settings")]
+    [InlineData("/platform/api/notifications/v2/settings")]
+    [InlineData("/platform/api/notifications/v2/settings/")]
+    [InlineData("/platform/api/notifications/settings/")]
     [InlineData("/platform/api/config/export")]
     public async Task ViewOnlyCookie_CannotDownloadCredentialsOrRawConfiguration(string path)
     {

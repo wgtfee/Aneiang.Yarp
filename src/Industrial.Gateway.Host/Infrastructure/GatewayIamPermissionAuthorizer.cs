@@ -68,8 +68,8 @@ internal static class GatewayIamPermissionAuthorizer
     internal static bool RequiresViewOnly(HttpRequest request)
     {
         // These GETs return stored credentials or a raw database, so ordinary dashboard viewing is insufficient.
-        var path=request.Path.Value??string.Empty;
-        if (new[]{"/api/settings/database","/api/ai/settings","/api/notifications/settings","/api/config/export"}
+        var path=(request.Path.Value??string.Empty).TrimEnd('/');
+        if (new[]{"/api/settings/database","/api/ai/settings","/api/notifications/settings","/api/notifications/v2/settings","/api/config/export"}
             .Any(suffix=>path.EndsWith(suffix,StringComparison.OrdinalIgnoreCase))) return false;
         return HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method)
             // SignalR negotiate is a POST but establishes a read-only health stream.

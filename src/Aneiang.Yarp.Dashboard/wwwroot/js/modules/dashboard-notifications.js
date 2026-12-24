@@ -211,6 +211,11 @@
 
         setupEvents: function() {
             var self = this;
+            var channelModal = document.getElementById('channel-modal');
+            if (channelModal) {
+                self.scope.on(channelModal, 'hide.bs.modal', function() { self.clearChannelCredentials(); });
+                self.scope.on(channelModal, 'hidden.bs.modal', function() { self.clearChannelCredentials(); });
+            }
             self.scope.on(document, 'keydown', function(event) {
                 const item = event.target.closest('.notification-item');
                 if (item && event.target === item && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); self.toggleNotification(item); }
@@ -278,7 +283,7 @@
         },
 
         loadSettings: function() {
-            return this.scope.read('settings', options => DashboardApi.get('/api/notifications/settings', null, options), data => {
+            return this.scope.read('settings', options => DashboardApi.get('/api/notifications/v2/settings', null, options), data => {
                 this._data.settings = data; this._data.channels = data.channels || []; this._data.rules = data.rules || [];
                 this._data.globalSettings = data.globalSettings || {};
                 this.renderChannels(this._data.channels); this.renderRules(this._data.rules); this.renderSettings(this._data.globalSettings);
@@ -482,7 +487,7 @@
                     '<div class="channel-type">' + DashboardUtils.escapeHtml(ch.type) + (ch.hasSecret ? ' • Secret' : '') + '</div>' +
                     '</div>' +
                     '</div>' +
-                    '<div class="channel-url" title="' + DashboardUtils.escapeHtml(ch.url) + '">' + DashboardUtils.escapeHtml(ch.url) + '</div>' +
+                    '<div class="channel-url">' + DashboardUtils.escapeHtml(__(ch.hasUrl ? 'notif.credential.configured' : 'notif.credential.notConfigured')) + '</div>' +
                     '<div class="channel-actions">' +
                     '<button data-gateway-edit class="btn btn-sm btn-outline-primary" aria-label="' + __('a11y.channelTest') + '" onclick="NotificationModule.testChannel(\'' + DashboardUtils.escapeJsAttribute(ch.id) + '\')">' +
                     '<i class="bi bi-send"></i></button>' +
@@ -520,7 +525,8 @@
                     }).join('')
                     : '<span class="rule-event-tag">' + __('notif.allEvents') + '</span>';
 
-                var channelChips = (rule.channelDetails || [])
+                var ruleChannels = rule.channels || rule.channelDetails || [];
+                var channelChips = ruleChannels
                     .map(function(ch) { return '<span class="rule-channel-chip">' + DashboardUtils.escapeHtml(ch.name) + '</span>'; })
                     .join('');
 
@@ -531,7 +537,7 @@
                     '<div class="rule-meta">' +
                     '<span><i class="bi bi-tags"></i> ' + (rule.eventTypes && rule.eventTypes.length > 0 ? rule.eventTypes.length + ' ' + (__('notif.events') || 'events') : (__('notif.allEvents') || 'All')) + '</span>' +
                     '<span><i class="bi bi-clock"></i> ' + rule.cooldownSeconds + 's</span>' +
-                    '<span><i class="bi bi-megaphone"></i> ' + (rule.channelDetails ? rule.channelDetails.length : 0) + ' ' + (__('notif.channels') || 'channels') + '</span>' +
+                    '<span><i class="bi bi-megaphone"></i> ' + ruleChannels.length + ' ' + (__('notif.channels') || 'channels') + '</span>' +
                     '</div>' +
                     '</div>' +
                     '<div class="d-flex align-items-center gap-2">' +
@@ -619,14 +625,37 @@
             }
         },
 
+        clearChannelCredentials: function() {
+            var url = document.getElementById('channel-url');
+            var secret = document.getElementById('channel-secret');
+            if (url) url.value = '';
+            if (secret) { secret.value = ''; delete secret.dataset.original; }
+        },
+
+        updateChannelCredentialFields: function() {
+            var url = document.getElementById('channel-url');
+            var secret = document.getElementById('channel-secret');
+            url.disabled = document.getElementById('channel-url-operation').value !== 'replace';
+            secret.disabled = document.getElementById('channel-secret-operation').value !== 'replace';
+            if (url.disabled) url.value = '';
+            if (secret.disabled) secret.value = '';
+        },
+
         showChannelModal: function(channel) {
+            var editing = !!channel?.id;
             document.getElementById('channel-id').value = channel?.id || '';
+            document.getElementById('channel-revision').value = channel?.revision || '';
             document.getElementById('channel-name').value = channel?.name || '';
             document.getElementById('channel-type').value = channel?.type || 'Generic';
-            document.getElementById('channel-url').value = channel?.url || '';
-            document.getElementById('channel-secret').value = channel?.secret || '';
-            document.getElementById('channel-secret').dataset.original = channel?.secret || '';
+            this.clearChannelCredentials();
+            var urlOperation = document.getElementById('channel-url-operation');
+            var secretOperation = document.getElementById('channel-secret-operation');
+            urlOperation.querySelector('option[value="preserve"]').disabled = !editing;
+            secretOperation.querySelector('option[value="preserve"]').disabled = !editing;
+            urlOperation.value = editing && channel.hasUrl ? 'preserve' : 'replace';
+            secretOperation.value = editing ? 'preserve' : 'clear';
             document.getElementById('channel-enabled').checked = channel?.enabled !== false;
+            this.updateChannelCredentialFields();
 
             var modal = new bootstrap.Modal(document.getElementById('channel-modal'));
             modal.show();
@@ -639,52 +668,54 @@
 
         saveChannel: async function() {
             var id = document.getElementById('channel-id').value;
-            var currentSecret = document.getElementById('channel-secret').value;
-            var originalSecret = document.getElementById('channel-secret').dataset.original || '';
-
             var data = {
-                id: id || undefined,
                 name: document.getElementById('channel-name').value,
                 type: document.getElementById('channel-type').value,
-                url: document.getElementById('channel-url').value,
-                enabled: document.getElementById('channel-enabled').checked
+                enabled: document.getElementById('channel-enabled').checked,
+                urlOperation: document.getElementById('channel-url-operation').value,
+                secretOperation: document.getElementById('channel-secret-operation').value
             };
+            if (id) data.expectedRevision = document.getElementById('channel-revision').value;
+            if (data.urlOperation === 'replace') data.url = document.getElementById('channel-url').value;
+            if (data.secretOperation === 'replace') data.secret = document.getElementById('channel-secret').value;
 
-            // On create, always send secret. On edit, only send if user actually changed it;
-            // omitting it tells the backend to preserve the stored value.
-            if (!id) {
-                data.secret = currentSecret || undefined;
-            } else if (currentSecret !== originalSecret) {
-                data.secret = currentSecret || null; // empty input clears the secret
-            }
-            // else: user didn't touch secret → omit so backend preserves it
-
-            if (!data.name || !data.url) {
+            if (!data.name || (data.urlOperation === 'replace' && !data.url) ||
+                (data.secretOperation === 'replace' && !data.secret) || (id && !data.expectedRevision)) {
                 DashboardModals.showError(__('notif.validation.required'));
                 return;
             }
 
             try {
                 if (id) {
-                    await DashboardApi.put('/api/notifications/channels/' + id, data);
+                    await DashboardApi.put('/api/notifications/v2/channels/' + encodeURIComponent(id), data);
                 } else {
-                    await DashboardApi.post('/api/notifications/channels', data);
+                    await DashboardApi.post('/api/notifications/v2/channels', data);
                 }
+                this.clearChannelCredentials();
                 bootstrap.Modal.getInstance(document.getElementById('channel-modal'))?.hide();
                 this.loadSettings();
                 DashboardModals.showToast(__('notif.saved'), 'success');
-            } catch (e) {
-                console.error('[Notification] Save channel failed:', e);
-                DashboardModals.showError(__('notif.saveFailed'));
+            } catch {
+                // No credential-bearing request or error object is written to the console.
+                DashboardModals.showError(__('notif.credential.saveFailed'));
             }
         },
 
         deleteChannel: function(id) {
             var self = this;
+            var channel = this._data.channels.find(function(c) { return c.id === id; });
+            if (!channel?.revision) return;
+            var revision = channel.revision;
             window.DashboardModals.showConfirm(__('notif.deleteChannelConfirm'), async function() {
-                await DashboardApi.delete('/api/notifications/channels/' + encodeURIComponent(id));
-                DashboardModals.showToast(__('notif.deleted'), 'success');
-                await self.loadSettings();
+                try {
+                    await DashboardApi.delete('/api/notifications/v2/channels/' + encodeURIComponent(id) +
+                        '?expectedRevision=' + encodeURIComponent(revision));
+                    DashboardModals.showToast(__('notif.deleted'), 'success');
+                    await self.loadSettings();
+                } catch {
+                    DashboardModals.showError(__('notif.credential.saveFailed'));
+                    await self.loadSettings();
+                }
 
             }, null, { danger: true });
         },
@@ -826,7 +857,7 @@
             };
 
             try {
-                await DashboardApi.put('/api/notifications/settings', data);
+                await DashboardApi.put('/api/notifications/v2/global-settings', data.globalSettings);
                 this.loadSettings();
                 DashboardModals.showToast(__('notif.saved'), 'success');
             } catch (e) {

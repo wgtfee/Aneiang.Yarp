@@ -36,6 +36,20 @@ public class NotificationChannel
     public bool Enabled { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.Now;
     public DateTime UpdatedAt { get; set; } = DateTime.Now;
+
+    // Stored only with the channel configuration; legacy rows lack a revision.
+    public string? SettingsRevision { get; set; }
+
+    public string GetSettingsRevision() =>
+        Guid.TryParseExact(SettingsRevision, "N", out var revision)
+            ? revision.ToString("N")
+            : "legacy-" + UpdatedAt.ToBinary().ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+
+    public void MarkSettingsUpdated()
+    {
+        UpdatedAt = DateTime.Now;
+        SettingsRevision = Guid.NewGuid().ToString("N");
+    }
 }
 
 /// <summary>

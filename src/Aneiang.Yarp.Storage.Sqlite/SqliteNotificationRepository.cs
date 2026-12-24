@@ -7,7 +7,7 @@ using Microsoft.Extensions.Logging;
 namespace Aneiang.Yarp.Storage.Sqlite;
 
 /// <summary>SQLite implementation of <see cref="INotificationRepository"/>.</summary>
-public sealed class SqliteNotificationRepository : INotificationRepository
+public sealed class SqliteNotificationRepository : INotificationRepository, IVersionedNotificationChannels
 {
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -93,6 +93,153 @@ public sealed class SqliteNotificationRepository : INotificationRepository
     #endregion
 
 
+    // Internal fixed column names only. Mutating one column must not write a stale
+    // copy of channels/rules/global_settings from another operation.
+    private enum SettingsColumn { Channels, Rules, GlobalSettings }
+
+    private static string GetColumnName(SettingsColumn column) => column switch
+    {
+        SettingsColumn.Channels => "channels",
+        SettingsColumn.Rules => "rules",
+        SettingsColumn.GlobalSettings => "global_settings",
+        _ => throw new ArgumentOutOfRangeException(nameof(column))
+    };
+
+    private async Task<T> MutateColumnAsync<T>(SettingsColumn column,
+        Func<string?, (bool Write, string? Value, T Result)> mutate, CancellationToken ct, bool strictText = false)
+    {
+        await EnsureInitializedAsync(ct);
+        await using var conn = _connections.CreateConnection();
+        await conn.OpenAsync(ct);
+        // Acquire the write reservation before reading, including for competing repository instances.
+        await using var transaction = conn.BeginTransaction(deferred: false);
+        var name = GetColumnName(column);
+        string? current;
+        await using (var read = conn.CreateCommand())
+        {
+            read.Transaction = transaction;
+            read.CommandText = $"SELECT {name} FROM notification_settings WHERE id = 'notification_settings'";
+            var stored = await read.ExecuteScalarAsync(ct);
+            if (strictText && stored is not null && stored is not DBNull && stored is not string)
+                throw new InvalidDataException("Notification channels must be stored as text");
+            current = stored as string;
+        }
+        var outcome = mutate(current);
+        if (!outcome.Write)
+            return outcome.Result;
+
+        await using (var write = conn.CreateCommand())
+        {
+            write.Transaction = transaction;
+            write.CommandText = $"""
+                INSERT INTO notification_settings (id, {name}, updated_at)
+                VALUES ('notification_settings', @value, @updated)
+                ON CONFLICT(id) DO UPDATE SET {name} = @value, updated_at = @updated
+                """;
+            write.Parameters.AddWithValue("@value", outcome.Value ?? (object)DBNull.Value);
+            write.Parameters.AddWithValue("@updated", DateTime.Now.ToString("O"));
+            await write.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+        return outcome.Result;
+    }
+
+    private static List<T> ReadList<T>(string? json, bool strict)
+    {
+        if (string.IsNullOrEmpty(json))
+            return [];
+        try
+        {
+            var rows = JsonSerializer.Deserialize<List<T>>(json, JsonOptions);
+            if (rows is null || rows.Any(x => x is null))
+            {
+                if (strict) throw new InvalidDataException("Invalid notification settings data");
+                return rows ?? [];
+            }
+            return rows;
+        }
+        catch (JsonException) when (!strict)
+        {
+            return [];
+        }
+    }
+
+    private static bool HasPersistedTimestamp(JsonElement row, string name) =>
+        row.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&
+        value.TryGetDateTime(out var timestamp) && timestamp != default;
+
+    private static List<NotificationChannel> ReadChannelList(string? json, bool strict)
+    {
+        if (strict && json is not null)
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
+                throw new InvalidDataException("Invalid notification channel data");
+            foreach (var row in document.RootElement.EnumerateArray())
+            {
+                // Do not accept values fabricated by NotificationChannel's property initializers.
+                // Every legacy or versioned row must have its real persisted identity and times.
+                if (row.ValueKind != JsonValueKind.Object ||
+                    !row.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String ||
+                    string.IsNullOrWhiteSpace(id.GetString()) ||
+                    !HasPersistedTimestamp(row, "createdAt") || !HasPersistedTimestamp(row, "updatedAt"))
+                    throw new InvalidDataException("Invalid notification channel identities or timestamps");
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var field in row.EnumerateObject())
+                    if (!names.Add(field.Name))
+                        throw new InvalidDataException("Ambiguous notification channel data");
+            }
+        }
+        var rows = ReadList<NotificationChannel>(json, strict);
+        if (strict && (rows.Any(x => string.IsNullOrWhiteSpace(x.Id) ||
+                (!string.IsNullOrEmpty(x.SettingsRevision) && !Guid.TryParseExact(x.SettingsRevision, "N", out _))) ||
+            rows.Select(x => x.Id).Distinct(StringComparer.Ordinal).Count() != rows.Count))
+            throw new InvalidDataException("Invalid notification channel identities");
+        return rows;
+    }
+
+    public async Task<List<NotificationChannel>> ReadChannelsStrictAsync(CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync(ct);
+        await using var conn = _connections.CreateConnection();
+        await conn.OpenAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT channels FROM notification_settings WHERE id = 'notification_settings'";
+        var stored = await cmd.ExecuteScalarAsync(ct);
+        if (stored is not null && stored is not DBNull && stored is not string)
+            throw new InvalidDataException("Notification channels must be stored as text");
+        return ReadChannelList(stored as string, strict: true);
+    }
+
+    public Task<T> MutateChannelsAsync<T>(Func<List<NotificationChannel>, (bool Write, T Result)> mutate,
+        CancellationToken ct = default) => MutateChannelsCoreAsync(mutate, strict: true, ct);
+
+    private Task<T> MutateChannelsCoreAsync<T>(Func<List<NotificationChannel>, (bool Write, T Result)> mutate,
+        bool strict, CancellationToken ct)
+    {
+        return MutateColumnAsync(SettingsColumn.Channels, json =>
+        {
+            var rows = ReadChannelList(json, strict);
+            var result = mutate(rows);
+            return (result.Write, !result.Write || rows.Count == 0 ? null : JsonSerializer.Serialize(rows, JsonOptions), result.Result);
+        }, ct, strictText: strict);
+    }
+
+    public Task<bool> UpdateLegacyChannelAsync(string id, NotificationChannelType? type, string name,
+        string url, string? secret, bool enabled, CancellationToken ct = default) =>
+        MutateChannelsCoreAsync(channels =>
+        {
+            var channel = channels.FirstOrDefault(c => c.Id == id);
+            if (channel is null) return (false, false);
+            channel.Type = type ?? channel.Type;
+            channel.Name = name;
+            channel.Url = url;
+            if (!string.IsNullOrEmpty(secret)) channel.Secret = secret;
+            channel.Enabled = enabled;
+            channel.MarkSettingsUpdated();
+            return (true, true);
+        }, strict: false, ct);
+
     #region Channels
 
     public async Task<List<NotificationChannel>> GetChannelsAsync(CancellationToken ct = default)
@@ -117,28 +264,23 @@ public sealed class SqliteNotificationRepository : INotificationRepository
 
     public async Task SaveChannelAsync(NotificationChannel channel, CancellationToken ct = default)
     {
-        await EnsureInitializedAsync(ct);
-        channel.UpdatedAt = DateTime.Now;
-
-        var channels = await GetChannelsAsync(ct);
-        var existing = channels.FindIndex(c => c.Id == channel.Id);
-        if (existing >= 0) channels[existing] = channel;
-        else channels.Add(channel);
-
-        var settings = await LoadSettingsAsync(ct) ?? new NotificationSettingsEntity();
-        settings.Channels = JsonSerializer.Serialize(channels, JsonOptions);
-        await SaveSettingsAsync(settings, ct);
+        await MutateChannelsCoreAsync(channels =>
+        {
+            channel.MarkSettingsUpdated();
+            var existing = channels.FindIndex(c => c.Id == channel.Id);
+            if (existing >= 0) channels[existing] = channel;
+            else channels.Add(channel);
+            return (true, true);
+        }, strict: false, ct);
     }
 
     public async Task DeleteChannelAsync(string channelId, CancellationToken ct = default)
     {
-        await EnsureInitializedAsync(ct);
-        var channels = await GetChannelsAsync(ct);
-        channels.RemoveAll(c => c.Id == channelId);
-
-        var settings = await LoadSettingsAsync(ct) ?? new NotificationSettingsEntity();
-        settings.Channels = channels.Count > 0 ? JsonSerializer.Serialize(channels, JsonOptions) : null;
-        await SaveSettingsAsync(settings, ct);
+        await MutateChannelsCoreAsync(channels =>
+        {
+            channels.RemoveAll(c => c.Id == channelId);
+            return (true, true);
+        }, strict: false, ct);
     }
 
     #endregion
@@ -167,28 +309,25 @@ public sealed class SqliteNotificationRepository : INotificationRepository
 
     public async Task SaveRuleAsync(NotificationRule rule, CancellationToken ct = default)
     {
-        await EnsureInitializedAsync(ct);
-        rule.UpdatedAt = DateTime.Now;
-
-        var rules = await GetRulesAsync(ct);
-        var existing = rules.FindIndex(r => r.Id == rule.Id);
-        if (existing >= 0) rules[existing] = rule;
-        else rules.Add(rule);
-
-        var settings = await LoadSettingsAsync(ct) ?? new NotificationSettingsEntity();
-        settings.Rules = JsonSerializer.Serialize(rules, JsonOptions);
-        await SaveSettingsAsync(settings, ct);
+        await MutateColumnAsync(SettingsColumn.Rules, json =>
+        {
+            var rules = ReadList<NotificationRule>(json, strict: false);
+            rule.UpdatedAt = DateTime.Now;
+            var existing = rules.FindIndex(r => r.Id == rule.Id);
+            if (existing >= 0) rules[existing] = rule;
+            else rules.Add(rule);
+            return (true, JsonSerializer.Serialize(rules, JsonOptions), true);
+        }, ct);
     }
 
     public async Task DeleteRuleAsync(string ruleId, CancellationToken ct = default)
     {
-        await EnsureInitializedAsync(ct);
-        var rules = await GetRulesAsync(ct);
-        rules.RemoveAll(r => r.Id == ruleId);
-
-        var settings = await LoadSettingsAsync(ct) ?? new NotificationSettingsEntity();
-        settings.Rules = rules.Count > 0 ? JsonSerializer.Serialize(rules, JsonOptions) : null;
-        await SaveSettingsAsync(settings, ct);
+        await MutateColumnAsync(SettingsColumn.Rules, json =>
+        {
+            var rules = ReadList<NotificationRule>(json, strict: false);
+            rules.RemoveAll(r => r.Id == ruleId);
+            return (true, rules.Count > 0 ? JsonSerializer.Serialize(rules, JsonOptions) : null, true);
+        }, ct);
     }
 
     #endregion
@@ -211,10 +350,8 @@ public sealed class SqliteNotificationRepository : INotificationRepository
 
     public async Task SaveGlobalSettingsAsync(NotificationGlobalSettings settings, CancellationToken ct = default)
     {
-        await EnsureInitializedAsync(ct);
-        var entity = await LoadSettingsAsync(ct) ?? new NotificationSettingsEntity();
-        entity.GlobalSettings = JsonSerializer.Serialize(settings, JsonOptions);
-        await SaveSettingsAsync(entity, ct);
+        await MutateColumnAsync(SettingsColumn.GlobalSettings,
+            _ => (true, JsonSerializer.Serialize(settings, JsonOptions), true), ct);
     }
 
     #endregion
