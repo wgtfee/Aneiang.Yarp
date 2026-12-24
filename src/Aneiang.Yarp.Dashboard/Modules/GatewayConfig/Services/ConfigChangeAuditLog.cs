@@ -194,8 +194,9 @@ public class ConfigChangeAuditLog : IConfigChangeAuditLog
 
         var list = query.ToList();
         var total = list.Count;
+        var offset = ((long)page - 1) * pageSize;
         var entries = list
-            .Skip((page - 1) * pageSize)
+            .Skip((int)Math.Min(offset, total))
             .Take(pageSize)
             .ToList();
 
