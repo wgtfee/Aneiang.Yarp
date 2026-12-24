@@ -9,6 +9,27 @@
     window.DashboardUtils.init = function() {
     };
 
+    // Cumulative statistics V2 uses decimal strings to preserve every Int64 digit.
+    // Legacy numeric fixtures are accepted only when JavaScript can represent them exactly.
+    window.DashboardUtils.statsCount = function(value) {
+        if (typeof value === 'bigint') return value >= 0n ? value : null;
+        if (typeof value === 'string' && /^(0|[1-9]\d{0,23})$/.test(value)) return BigInt(value);
+        if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+        return null;
+    };
+
+    window.DashboardUtils.formatStatsCount = function(value, grouped = false) {
+        const count = window.DashboardUtils.statsCount(value);
+        return count === null ? '—' : grouped ? count.toLocaleString() : count.toString();
+    };
+
+    // Number conversion is allowed only for approximate visual proportions, never labels or sorting.
+    window.DashboardUtils.statsPercent = function(value, total) {
+        const n = window.DashboardUtils.statsCount(value);
+        const d = window.DashboardUtils.statsCount(total);
+        return n !== null && d !== null && d > 0n ? Number(n) / Number(d) * 100 : 0;
+    };
+
     /**
      * Parses JSON while tolerating // and /* *\/ comments and trailing commas, matching the
      * relaxed style used in docs/yarp_all.json. String contents are preserved verbatim.

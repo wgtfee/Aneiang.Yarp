@@ -255,6 +255,7 @@
 
         // Statistics
         getStats: (options) => DashboardApi.get('/api/stats', null, options),
+        getStatsExact: (options) => DashboardApi.get('/api/stats/v2', null, options),
 
         // Config History
         getHistory: (options) => DashboardApi.get('/api/config/history', null, options),

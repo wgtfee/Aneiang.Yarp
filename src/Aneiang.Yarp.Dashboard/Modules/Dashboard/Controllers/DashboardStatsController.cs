@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Aneiang.Yarp.Dashboard.Infrastructure;
 using Aneiang.Yarp.Dashboard.Infrastructure.Performance;
@@ -40,7 +41,12 @@ public class DashboardStatsController : Controller
     }
 
     [HttpGet("api/stats")]
-    public IActionResult GetStats()
+    public IActionResult GetStats() => GetStatsResponses().Legacy;
+
+    [HttpGet("api/stats/v2")]
+    public IActionResult GetStatsV2() => GetStatsResponses().Exact;
+
+    private StatsResponses GetStatsResponses()
     {
         // Prefer non-sampled telemetry once this process has handled traffic.
         var cached = _memoryCache.GetOrCreate("dashboard:stats:lfs", entry =>
@@ -52,15 +58,12 @@ public class DashboardStatsController : Controller
             if (snapshot.TotalRequests == 0) return null;
             var avgLatencyMs = snapshot.AvgLatencyMicros / 1000d;
             var requestsPerMin = (int)Math.Min(int.MaxValue, _recent.ReadGlobal().Count);
-            return Json(new
-            {
-                code = 200,
-                data = new StatsData
+            return BuildResponses(new StatsData
                 {
                     HasData = true,
-                    TotalRequests = (int)snapshot.TotalRequests,
-                    SuccessCount = (int)snapshot.SuccessCount,
-                    ErrorCount = (int)snapshot.ErrorCount,
+                    TotalRequests = snapshot.TotalRequests,
+                    SuccessCount = snapshot.SuccessCount,
+                    ErrorCount = snapshot.ErrorCount,
                     SuccessRate = snapshot.SuccessRate,
                     ErrorRate = snapshot.ErrorRate,
                     AvgLatency = Math.Round(avgLatencyMs, 1),
@@ -68,15 +71,14 @@ public class DashboardStatsController : Controller
                     P90 = Math.Round(snapshot.P90Micros / 1000d, 1),
                     P99 = Math.Round(snapshot.P99Micros / 1000d, 1),
                     RequestsPerMin = requestsPerMin,
-                    StatusCodes = snapshot.StatusCodes.Select(g => new StatusCodeItem { Code = g.Key, Count = (int)g.Value })
+                    StatusCodes = snapshot.StatusCodes.Select(g => new StatusCodeItem { Code = g.Key, Count = g.Value })
                         .OrderByDescending(x => x.Count).ToList(),
-                    TopRoutes = snapshot.TopRoutes.Select(g => new TopItem { Name = $"route:{g.Key}", Count = (int)g.Value })
+                    TopRoutes = snapshot.TopRoutes.Select(g => new TopItem { Name = $"route:{g.Key}", Count = g.Value })
                         .OrderByDescending(x => x.Count).Take(10).ToList(),
-                    TopClusters = snapshot.TopClusters.Select(g => new TopItem { Name = $"cluster:{g.Key}", Count = (int)g.Value })
+                    TopClusters = snapshot.TopClusters.Select(g => new TopItem { Name = $"cluster:{g.Key}", Count = g.Value })
                         .OrderByDescending(x => x.Count).Take(10).ToList(),
                     ComputedAt = snapshot.ComputedAt
-                }
-            }) as IActionResult;
+                });
         });
         if (cached != null) return cached;
 
@@ -90,17 +92,14 @@ public class DashboardStatsController : Controller
                 {
                     var result = _logRepository.GetStatsAsync(5).GetAwaiter().GetResult();
                     if (result.TotalRequests == 0)
-                        return Json(new { code = 200, data = new { hasData = false } }) as IActionResult;
+                        return EmptyResponses();
 
-                    return Json(new
-                    {
-                        code = 200,
-                        data = new StatsData
+                    return BuildResponses(new StatsData
                         {
                             HasData = true,
-                            TotalRequests = (int)result.TotalRequests,
-                            SuccessCount = (int)result.SuccessCount,
-                            ErrorCount = (int)result.ErrorCount,
+                            TotalRequests = result.TotalRequests,
+                            SuccessCount = result.SuccessCount,
+                            ErrorCount = result.ErrorCount,
                             SuccessRate = result.TotalRequests > 0 ? Math.Round((double)result.SuccessCount / result.TotalRequests * 100, 1) : 0,
                             ErrorRate = result.TotalRequests > 0 ? Math.Round((double)result.ErrorCount / result.TotalRequests * 100, 1) : 0,
                             AvgLatency = Math.Round(result.AvgLatencyMs, 1),
@@ -109,8 +108,7 @@ public class DashboardStatsController : Controller
                             P99 = Math.Round(result.P99LatencyMs, 1),
                             RequestsPerMin = result.RequestsPerMinute,
                             ComputedAt = DateTime.Now
-                        }
-                    }) as IActionResult;
+                        });
                 }
                 catch { return null; }
             });
@@ -130,7 +128,7 @@ public class DashboardStatsController : Controller
         return data;
     }
 
-    private IActionResult ComputeStatsSequential(ProxyLogStoreSnapshot snapshot)
+    private StatsResponses ComputeStatsSequential(ProxyLogStoreSnapshot snapshot)
     {
         var latencies = new List<double>(snapshot.Entries.Count / 2);
         var statusCodeCounts = new Dictionary<int, int>();
@@ -163,7 +161,7 @@ public class DashboardStatsController : Controller
             latencies, statusCodeCounts, routeCounts, clusterCounts, recentCount);
     }
 
-    private IActionResult ComputeStatsParallel(ProxyLogStoreSnapshot snapshot)
+    private StatsResponses ComputeStatsParallel(ProxyLogStoreSnapshot snapshot)
     {
         var entries = snapshot.Entries;
         var processorCount = Environment.ProcessorCount;
@@ -231,13 +229,13 @@ public class DashboardStatsController : Controller
             CollectionsMarshalHelper.AddOrIncrement(target, kvp.Key, kvp.Value);
     }
 
-    private IActionResult BuildStatsResponse(
+    private StatsResponses BuildStatsResponse(
         int totalRequests, int successCount, int errorCount,
         List<double> latencies, Dictionary<int, int> statusCodeCounts,
         Dictionary<string, int> routeCounts, Dictionary<string, int> clusterCounts, int recentCount)
     {
         if (totalRequests == 0)
-            return Json(new { code = 200, data = new { hasData = false } });
+            return EmptyResponses();
 
         double avgLatency = 0, p50 = 0, p90 = 0, p99 = 0;
         if (latencies.Count > 0)
@@ -271,8 +269,53 @@ public class DashboardStatsController : Controller
             ComputedAt = DateTime.Now
         };
 
-        return Json(new { code = 200, data });
+        return BuildResponses(data);
     }
+
+    // Preserve the legacy JSON shape and Int32 client range. Counts that previously
+    // wrapped now saturate; the separately routed V2 projection carries exact Int64 text.
+    // Both results are created from the same cached snapshot (not separate queries).
+    private static int LegacyCount(long count) => (int)Math.Clamp(count, 0, int.MaxValue);
+    private static string ExactCount(long count) => count.ToString(CultureInfo.InvariantCulture);
+
+    private StatsResponses BuildResponses(StatsData data)
+    {
+        var legacy = Json(new { code = 200, data = new
+        {
+            data.HasData,
+            TotalRequests = LegacyCount(data.TotalRequests),
+            SuccessCount = LegacyCount(data.SuccessCount),
+            ErrorCount = LegacyCount(data.ErrorCount),
+            data.SuccessRate, data.ErrorRate, data.AvgLatency, data.P50, data.P90, data.P99,
+            data.RequestsPerMin,
+            StatusCodes = data.StatusCodes.Select(item => new { item.Code, Count = LegacyCount(item.Count) }).ToArray(),
+            TopRoutes = data.TopRoutes.Select(item => new { item.Name, Count = LegacyCount(item.Count) }).ToArray(),
+            TopClusters = data.TopClusters.Select(item => new { item.Name, Count = LegacyCount(item.Count) }).ToArray(),
+            data.ComputedAt
+        } });
+        var exact = Json(new { code = 200, data = new
+        {
+            data.HasData,
+            TotalRequests = ExactCount(data.TotalRequests),
+            SuccessCount = ExactCount(data.SuccessCount),
+            ErrorCount = ExactCount(data.ErrorCount),
+            data.SuccessRate, data.ErrorRate, data.AvgLatency, data.P50, data.P90, data.P99,
+            data.RequestsPerMin, // Existing window rate, not a cumulative count.
+            StatusCodes = data.StatusCodes.Select(item => new { item.Code, Count = ExactCount(item.Count) }).ToArray(),
+            TopRoutes = data.TopRoutes.Select(item => new { item.Name, Count = ExactCount(item.Count) }).ToArray(),
+            TopClusters = data.TopClusters.Select(item => new { item.Name, Count = ExactCount(item.Count) }).ToArray(),
+            data.ComputedAt
+        } });
+        return new StatsResponses(legacy, exact);
+    }
+
+    private StatsResponses EmptyResponses()
+    {
+        var empty = Json(new { code = 200, data = new { hasData = false } });
+        return new StatsResponses(empty, empty);
+    }
+
+    private sealed record StatsResponses(IActionResult Legacy, IActionResult Exact);
 
     private static double CalculatePercentileSorted(List<double> sorted, double p)
     {
@@ -289,9 +332,9 @@ public class DashboardStatsController : Controller
     private class StatsData
     {
         public bool HasData { get; set; }
-        public int TotalRequests { get; set; }
-        public int SuccessCount { get; set; }
-        public int ErrorCount { get; set; }
+        public long TotalRequests { get; set; }
+        public long SuccessCount { get; set; }
+        public long ErrorCount { get; set; }
         public double SuccessRate { get; set; }
         public double ErrorRate { get; set; }
         public double AvgLatency { get; set; }
@@ -308,12 +351,12 @@ public class DashboardStatsController : Controller
     private class StatusCodeItem
     {
         public int Code { get; set; }
-        public int Count { get; set; }
+        public long Count { get; set; }
     }
 
     private class TopItem
     {
         public string Name { get; set; } = string.Empty;
-        public int Count { get; set; }
+        public long Count { get; set; }
     }
 }

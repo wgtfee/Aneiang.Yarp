@@ -44,9 +44,9 @@
 
         loadAll: async function() {
             const container = document.getElementById('stats-page') || document.querySelector('main');
-            const stats = this.scope.read('stats', options => DashboardApi.endpoints.getStats(options), data => {
+            const stats = this.scope.read('stats', options => DashboardApi.endpoints.getStatsExact(options), data => {
                 const setEl = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
-                setEl('stat-total-requests', (data.totalRequests ?? 0).toLocaleString());
+                setEl('stat-total-requests', DashboardUtils.formatStatsCount(data.totalRequests ?? 0, true));
                 setEl('stat-success-rate', window.DashboardI18n.formatNumber(data.successRate ?? 0) + '%');
                 setEl('stat-avg-latency', (data.avgLatency ?? 0) + 'ms');
                 setEl('stat-rpm', data.requestsPerMin ?? 0);
@@ -85,7 +85,7 @@
             }
         },
 
-        setChart: function(key, canvas, type, labels, values, createConfig) {
+        setChart: function(key, canvas, type, labels, values, createConfig, exactCounts) {
             const chart = this[key];
             if (chart?.canvas === canvas && chart.config?.type === type && chart.data?.datasets?.length === 1 &&
                     typeof chart.update === 'function') {
@@ -100,6 +100,7 @@
                 }
                 chart.data.labels = labels;
                 chart.data.datasets[0].data = values;
+                if (exactCounts) chart.data.datasets[0].exactCounts = exactCounts;
                 chart.update();
                 return;
             }
@@ -337,31 +338,38 @@
                 return;
             }
 
-            let count2xx = 0, count3xx = 0, count4xx = 0, count5xx = 0;
-            codes.forEach(item => {
+            let count2xx = 0n, count3xx = 0n, count4xx = 0n, count5xx = 0n;
+            for (const item of codes) {
                 const code = item.code || 0;
-                const count = item.count || 0;
+                const count = DashboardUtils.statsCount(item.count);
+                if (count === null) {
+                    this.destroyChart('statusChart');
+                    this.chartEmpty(ctx, __('stats.noStatusCodes'));
+                    return;
+                }
                 if (code >= 200 && code < 300) count2xx += count;
                 else if (code >= 300 && code < 400) count3xx += count;
                 else if (code >= 400 && code < 500) count4xx += count;
                 else if (code >= 500) count5xx += count;
-            });
+            }
 
             const total = count2xx + count3xx + count4xx + count5xx;
-            if (total === 0) {
+            if (total === 0n) {
                 this.destroyChart('statusChart');
                 this.chartEmpty(ctx, __('stats.noStatusCodes'));
                 return;
             }
 
             const labels = ['2xx \u6210\u529f', '3xx \u91cd\u5b9a\u5411', '4xx \u5ba2\u6237\u7aef\u9519\u8bef', '5xx \u670d\u52a1\u7aef\u9519\u8bef'];
-            const values = [count2xx, count3xx, count4xx, count5xx];
+            const exactCounts = [count2xx, count3xx, count4xx, count5xx].map(value => value.toString());
+            const values = exactCounts.map(Number); // Chart geometry only; labels below use exactCounts.
             this.setChart('statusChart', ctx, 'doughnut', labels, values, () => ({
                 type: 'doughnut',
                 data: {
                     labels,
                     datasets: [{
                         data: values,
+                        exactCounts,
                         backgroundColor: ['#22c55e', '#3b82f6', '#f59e0b', '#ef4444'],
                         borderWidth: 0,
                         hoverOffset: 6
@@ -382,7 +390,7 @@
                                 generateLabels: (chart) => {
                                     const d = chart.data;
                                     return d.labels.map((label, i) => ({
-                                        text: label + ' ' + d.datasets[0].data[i].toLocaleString(),
+                                        text: label + ' ' + DashboardUtils.formatStatsCount(d.datasets[0].exactCounts[i], true),
                                         fillStyle: d.datasets[0].backgroundColor[i],
                                         hidden: false,
                                         index: i
@@ -394,17 +402,17 @@
                             backgroundColor: 'rgba(0,0,0,0.75)',
                             callbacks: {
                                 label: ctx => {
-                                    const val = ctx.parsed || 0;
-                                    const [ok, redirect, clientError, serverError] = ctx.dataset.data;
-                                    const total = ok + redirect + clientError + serverError;
-                                    const pct = total > 0 ? ((val / total) * 100).toFixed(1) : 0;
-                                    return ' ' + val.toLocaleString() + ' (' + pct + '%)';
+                                    const counts = ctx.dataset.exactCounts;
+                                    const val = counts[ctx.dataIndex];
+                                    const total = counts.reduce((sum, count) => sum + BigInt(count), 0n);
+                                    const pct = DashboardUtils.statsPercent(val, total).toFixed(1);
+                                    return ' ' + DashboardUtils.formatStatsCount(val, true) + ' (' + pct + '%)';
                                 }
                             }
                         }
                     }
                 }
-            }));
+            }), exactCounts);
         },
 
         renderTopRoutes: function(routes, total) {
@@ -421,14 +429,14 @@
             const maxCount = routes[0].count || 1;
             container.innerHTML = routes.slice(0, 10).map((r, i) => {
                 const name = (r.name || r.route || 'unknown');
-                const pct = total > 0 ? ((r.count / total) * 100).toFixed(1) : 0;
-                const barPct = maxCount > 0 ? ((r.count / maxCount) * 100).toFixed(0) : 0;
+                const pct = DashboardUtils.statsPercent(r.count, total).toFixed(1);
+                const barPct = DashboardUtils.statsPercent(r.count, maxCount).toFixed(0);
                 const rankClass = i === 0 ? 'top-1' : i === 1 ? 'top-2' : i === 2 ? 'top-3' : '';
                 return `<div class="stats-list-row">
                     <div class="stats-list-rank ${rankClass}">${i + 1}</div>
                     <div class="stats-list-name" title="${this.escHtml(name)}">${this.escHtml(name)}</div>
                     <div class="stats-list-bar-wrap"><div class="stats-list-bar" style="width:${barPct}%"></div></div>
-                    <div class="stats-list-value">${r.count.toLocaleString()}<br><span style="font-size:9px;color:#596579">${pct}%</span></div>
+                    <div class="stats-list-value">${DashboardUtils.formatStatsCount(r.count, true)}<br><span style="font-size:9px;color:#596579">${pct}%</span></div>
                 </div>`;
             }).join('');
         },
@@ -447,14 +455,14 @@
             const maxCount = clusters[0].count || 1;
             container.innerHTML = clusters.slice(0, 10).map((c, i) => {
                 const name = (c.name || c.cluster || 'unknown');
-                const pct = total > 0 ? ((c.count / total) * 100).toFixed(1) : 0;
-                const barPct = maxCount > 0 ? ((c.count / maxCount) * 100).toFixed(0) : 0;
+                const pct = DashboardUtils.statsPercent(c.count, total).toFixed(1);
+                const barPct = DashboardUtils.statsPercent(c.count, maxCount).toFixed(0);
                 const rankClass = i === 0 ? 'top-1' : i === 1 ? 'top-2' : i === 2 ? 'top-3' : '';
                 return `<div class="stats-list-row">
                     <div class="stats-list-rank ${rankClass}">${i + 1}</div>
                     <div class="stats-list-name" title="${this.escHtml(name)}">${this.escHtml(name)}</div>
                     <div class="stats-list-bar-wrap"><div class="stats-list-bar" style="width:${barPct}%;background:#06b6d4"></div></div>
-                    <div class="stats-list-value">${c.count.toLocaleString()}<br><span style="font-size:9px;color:#596579">${pct}%</span></div>
+                    <div class="stats-list-value">${DashboardUtils.formatStatsCount(c.count, true)}<br><span style="font-size:9px;color:#596579">${pct}%</span></div>
                 </div>`;
             }).join('');
         },
