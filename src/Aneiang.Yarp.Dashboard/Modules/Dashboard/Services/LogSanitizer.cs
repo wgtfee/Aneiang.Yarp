@@ -26,6 +26,9 @@ public sealed class LogSanitizer
         "authorization", "credential", "cookie", "sessionId", "session_id", "private_key"
     };
 
+    // Audit details share the declared default body-field policy, not custom proxy body settings.
+    internal static bool IsDefaultSensitiveJsonField(string name) => _defaultJsonFieldSanitizeList.Contains(name);
+
     // Cached options values to avoid repeated property access
     private readonly int _maxBodyLength;
     private readonly HashSet<string> _headerBlacklist;

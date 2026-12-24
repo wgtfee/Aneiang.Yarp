@@ -115,8 +115,8 @@ public class ConfigChangeAuditLog : IConfigChangeAuditLog
             try
             {
                 var entity = entry.ToEntity();
-                entity.BeforeData = SafeErrorMessages.Redact(entity.BeforeData);
-                entity.AfterData = SafeErrorMessages.Redact(entity.AfterData);
+                entity.BeforeData = AuditDetailRedactor.Redact(entity.BeforeData) ?? string.Empty;
+                entity.AfterData = AuditDetailRedactor.Redact(entity.AfterData) ?? string.Empty;
                 entity.ErrorMessage = SafeErrorMessages.Redact(entity.ErrorMessage);
                 await _auditRepo.SaveAuditLogAsync(entity);
             }
@@ -219,13 +219,15 @@ public class ConfigChangeAuditLog : IConfigChangeAuditLog
         return entities.Select(ToRedactedAudit).ToList();
     }
 
-    // Redact only the error field here. Before/After retain their existing audit semantics.
+    // Error text retains the established assignment-based redaction policy.
     private static string? RedactError(string? error) =>
         error is null ? null : SafeErrorMessages.Redact(error);
 
     private static ConfigChangeAudit ToRedactedAudit(AuditLogEntity entity)
     {
         var audit = entity.ToConfigChangeAudit();
+        audit.Before = AuditDetailRedactor.Redact(audit.Before);
+        audit.After = AuditDetailRedactor.Redact(audit.After);
         audit.ErrorMessage = RedactError(audit.ErrorMessage);
         return audit;
     }
@@ -241,8 +243,8 @@ public class ConfigChangeAuditLog : IConfigChangeAuditLog
         TargetDisplayNameSnapshot = audit.TargetDisplayNameSnapshot,
         Operator = audit.Operator,
         ClientIp = audit.ClientIp,
-        Before = audit.Before,
-        After = audit.After,
+        Before = AuditDetailRedactor.Redact(audit.Before),
+        After = AuditDetailRedactor.Redact(audit.After),
         Success = audit.Success,
         ErrorMessage = RedactError(audit.ErrorMessage),
         Timestamp = audit.Timestamp
