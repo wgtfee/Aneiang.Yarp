@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -253,9 +252,43 @@ public sealed class RateLimitMiddleware : GatewayMiddlewareBase
     {
         if (string.IsNullOrWhiteSpace(routeKey)) return null;
 
+#if NET9_0_OR_GREATER
+        return ResolveWithOriginalLinq(routeKey);
+#else
+        // A net8.0 build can also be run with explicit major-version roll-forward.
+        if (!UseNet8ListScan)
+            return ResolveWithOriginalLinq(routeKey);
+        // The working route list is mutable before and independently of publication.
+        // Read it on every call; preserve first-match and blank-UID fallback semantics.
+        if (_yarpConfig?.GetDynamicConfig() is { } current)
+        {
+            var routes = current.Routes;
+            ArgumentNullException.ThrowIfNull(routes, "source");
+            foreach (var route in routes)
+            {
+                if (!string.Equals(route.Config.RouteId, routeKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var uid = route.RouteUid;
+                if (!string.IsNullOrWhiteSpace(uid))
+                    return uid;
+                break;
+            }
+        }
+
+        return StableUid.FromKey("route", routeKey);
+#endif
+    }
+
+#if !NET9_0_OR_GREATER
+    private static readonly bool UseNet8ListScan = Environment.Version.Major == 8;
+#endif
+
+    private string ResolveWithOriginalLinq(string routeKey)
+    {
+        // The newer runtime's LINQ predicate lookup can use a span. Keep that
+        // runtime's existing behavior for the publicly mutable list.
         var routeUid = _yarpConfig?.GetDynamicConfig()?.Routes.FirstOrDefault(r =>
             string.Equals(r.Config.RouteId, routeKey, StringComparison.OrdinalIgnoreCase))?.RouteUid;
-
         return string.IsNullOrWhiteSpace(routeUid) ? StableUid.FromKey("route", routeKey) : routeUid;
     }
 

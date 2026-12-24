@@ -6,6 +6,7 @@ using Aneiang.Yarp.Dashboard.Infrastructure.State;
 using Aneiang.Yarp.Dashboard.Modules.RateLimit.Middleware;
 using Aneiang.Yarp.Models;
 using Aneiang.Yarp.Services;
+using Aneiang.Yarp.Storage;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -78,6 +79,56 @@ public sealed class RateLimitRouteScopeTests
             Assert.Null(store.LastKey);
         }
         Assert.Equal(limited ? 2 : 0, Volatile.Read(ref reads.Calls));
+    }
+
+    [Fact]
+    public async Task LiveUidsAndFallbackKeepSeparateBudgetsAcrossUnpublishedEdits()
+    {
+        var matched = new RouteConfig { RouteId = "Fixture", ClusterId = "unused", Match = new RouteMatch { Path = "/fixture" } };
+        var proxyBuilder = Loopback();
+        proxyBuilder.Services.AddReverseProxy().LoadFromMemory([matched], [new ClusterConfig
+        {
+            ClusterId = "unused", Destinations = new Dictionary<string, DestinationConfig>
+            {
+                ["unused"] = new() { Address = "http://127.0.0.1/" }
+            }
+        }]);
+        var dynamic = DispatchProxy.Create<IDynamicYarpConfigService, ConfigReads>();
+        var reads = (ConfigReads)dynamic;
+        using var store = new RecordingStore();
+        await using var proxy = proxyBuilder.Build();
+        proxy.MapReverseProxy(pipeline => pipeline.Use(next => new RateLimitMiddleware(
+            ctx => { ctx.Response.StatusCode = StatusCodes.Status204NoContent; return Task.CompletedTask; },
+            NullLogger<RateLimitMiddleware>.Instance,
+            Options.Create(new RateLimitOptions { Enabled = true, PermitLimit = 1, Window = "5m", PartitionKey = "global" }),
+            Options.Create(new DashboardOptions()), null!, store, yarpConfig: dynamic).InvokeAsync));
+        await proxy.StartAsync();
+        using var client = new HttpClient(new HttpClientHandler { UseProxy = false })
+            { BaseAddress = new Uri(proxy.Urls.Single()), Timeout = TimeSpan.FromSeconds(10) };
+        var fallback = StableUid.FromKey("route", "Fixture");
+        async Task Check(bool allow, string expected)
+        {
+            using var res = await client.GetAsync("/fixture");
+            Assert.Equal(allow ? HttpStatusCode.NoContent : HttpStatusCode.TooManyRequests, res.StatusCode);
+            Assert.Equal(expected + ":gateway-global", store.LastKey);
+        }
+
+        await Check(true, fallback);
+        var live = new DynamicRouteConfig { Config = matched with { RouteId = "fixture" }, RouteUid = "first-uid" };
+        reads.Config.Routes.Add(live);
+        reads.Config.Routes.Add(new DynamicRouteConfig { Config = matched, RouteUid = "second-uid" });
+        await Check(true, "first-uid");
+        await Check(false, "first-uid");
+        live.RouteUid = " "; // First matching route wins even when the next one has a UID.
+        await Check(false, fallback);
+        reads.Config.Routes.RemoveAt(0);
+        await Check(true, "second-uid");
+        reads.Config.Routes.Insert(0, live);
+        live.RouteUid = "first-uid";
+        await Check(false, "first-uid");
+        reads.Config.Routes.Clear();
+        await Check(false, fallback);
+        Assert.Equal(7, reads.Calls);
     }
 
     public class ConfigReads : DispatchProxy

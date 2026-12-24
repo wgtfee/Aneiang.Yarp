@@ -44,7 +44,7 @@ public sealed class InMemoryRateLimiterStore : IRateLimiterStore
     public int Count => _limiters.Count;
 
     public RateLimiterEntry GetOrAdd(string key, Func<RateLimiter> factory)
-        => _limiters.GetOrAdd(key, _ => new RateLimiterEntry(factory()));
+        => _limiters.GetOrAdd(key, static (_, create) => new RateLimiterEntry(create()), factory);
 
     public void Cleanup(TimeSpan staleThreshold, int maxCount)
     {
