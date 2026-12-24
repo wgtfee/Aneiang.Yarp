@@ -165,9 +165,15 @@ public class ConfigHistoryController : ConfigControllerBase
                 allItems = allItems.Where(s => string.Equals(s.ChangeType, changeType, StringComparison.OrdinalIgnoreCase));
             }
 
+            // Filtered sequences must enumerate the snapshot projection to count matches.
+            // Reuse that projection for paging instead of parsing the same snapshots again.
+            if (!string.IsNullOrWhiteSpace(q) || !string.IsNullOrWhiteSpace(changeType))
+                allItems = allItems.ToList();
+
             var total = allItems.Count();
+            var offset = ((long)page - 1) * pageSize;
             var result = allItems
-                .Skip((page - 1) * pageSize)
+                .Skip((int)Math.Min(offset, total))
                 .Take(pageSize)
                 .ToList();
 
