@@ -1,0 +1,17 @@
+# Never send gateway runtime signing keys, temporary signing-key files, or
+# persisted gateway database/SQLite sidecars to the Docker build context.
+# Keep this list identical in the root, sample, and Dockerfile-specific files.
+.git
+**/.git
+.jwt-secret
+**/.jwt-secret
+.jwt-secret.*.tmp
+**/.jwt-secret.*.tmp
+gateway-store.db
+**/gateway-store.db
+gateway-store.db-wal
+**/gateway-store.db-wal
+gateway-store.db-shm
+**/gateway-store.db-shm
+gateway-store.db-journal
+**/gateway-store.db-journal

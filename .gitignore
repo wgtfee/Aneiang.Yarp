@@ -365,3 +365,12 @@ FodyWeavers.xsd
 website/
 /docs/blog
 /docs/test.json
+
+# Runtime signing keys and gateway database artifacts (do not add new files).
+# Git ignore rules do not remove anything already tracked.
+**/.jwt-secret
+**/.jwt-secret.*.tmp
+**/gateway-store.db
+**/gateway-store.db-wal
+**/gateway-store.db-shm
+**/gateway-store.db-journal
