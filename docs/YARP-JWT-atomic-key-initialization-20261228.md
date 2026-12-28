@@ -47,4 +47,8 @@ key/report files cleaned. No actual credentials were read, rotated or published.
 Y03 source asset remediation and key ownership remain separate: known tracked
 .jwt-secret/database paths were excluded from checkout. Publish manifest inspection
 uses non-credential synthetic placeholders at the same paths and only
-ResolvedFileToPublish path metadata, not real file contents.十六进制 DELETE 访问权限的重命名句柄可能晚于完整文件可见才关闭。读取采用 FileShare.Read | FileShare.Delete，不共享写、不重试、不替换原文件；保留原 UTF BOM 识别。
+ResolvedFileToPublish path metadata, not real file contents.
+
+On Windows, readers allow read and delete sharing (not write sharing) so a fully
+published key is readable before the publisher's rename handle closes. UTF BOM
+detection is retained; corrupt or unreadable storage is not retried or rotated.
