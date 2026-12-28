@@ -73,7 +73,11 @@ public sealed class JwtSecretProvider
         {
             // Retain the original text/BOM handling and the "secret" JSON field.
             // Do not turn access errors into "missing" with File.Exists.
-            using var doc = JsonDocument.Parse(File.ReadAllText(_filePath));
+            using var stream = new FileStream(_filePath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            // A no-clobber rename can make a complete file visible before its
+            // DELETE-access handle closes. Do not share writes or retry failures.
+            using var reader = new StreamReader(stream, System.Text.Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            using var doc = JsonDocument.Parse(reader.ReadToEnd());
             if (doc.RootElement.ValueKind == JsonValueKind.Object &&
                 doc.RootElement.TryGetProperty("secret", out var secretProp) &&
                 secretProp.ValueKind == JsonValueKind.String)

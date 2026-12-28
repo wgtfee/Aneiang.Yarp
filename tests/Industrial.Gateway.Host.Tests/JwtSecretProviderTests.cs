@@ -176,6 +176,29 @@ public sealed class JwtSecretProviderTests
         fixture.AssertUnchanged(before);
     }
 
+    [Fact]
+    public void PublishedFileIsReadableWhileWindowsRenameHandleIsClosing()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var fixture = new Fixture();
+        var pending = Path.Combine(fixture.DataPath, "controlled-rename.tmp");
+        File.WriteAllText(pending, System.Text.Json.JsonSerializer.Serialize(new { secret = Legacy }), Encoding.Unicode);
+        // An in-flight rename may expose its new path before Windows closes the
+        // DELETE-access handle. Hold exactly that access, with no writer.
+        using (var handle = OpenRenameFixtureHandle(pending, 0x10000, 7, IntPtr.Zero, 3, 0, IntPtr.Zero))
+        {
+            Assert.False(handle.IsInvalid);
+            File.Move(pending, fixture.FilePath, overwrite: false);
+            AssertSameSecret(Legacy, fixture.Provider().GetSecret(null));
+        }
+        AssertSameSecret(Legacy, fixture.Provider().GetSecret(null));
+        fixture.AssertNoTemps();
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle OpenRenameFixtureHandle(
+        string path, uint access, uint share, IntPtr securityAttributes, uint disposition, uint flags, IntPtr template);
+
     private static void AssertSameSecret(string expected, string actual)
         => Assert.True(StringComparer.Ordinal.Equals(expected, actual), "Synthetic signing keys differ");
 
