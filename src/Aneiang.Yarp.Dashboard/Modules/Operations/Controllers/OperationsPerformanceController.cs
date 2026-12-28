@@ -123,38 +123,82 @@ public class OperationsPerformanceController : ControllerBase
         return data;
     }
 
-    [HttpGet("top-issues")]
+    // NuGet CLR compatibility only; the route always invokes the async action.
+    [NonAction]
     public IActionResult GetTopIssues([FromQuery] int count = 5)
     {
         var data = _memoryCache.GetOrCreate($"ops:top-issues:{count}", entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30);
-            return ComputeTopIssues(count);
+            if (_options.LogPersistenceEnabled)
+            {
+                try
+                {
+                    var startTime = DateTime.Now.AddMinutes(-15);
+                    return BuildSqlTopIssues(_logRepository.GetTopIssuesAsync(startTime, count).GetAwaiter().GetResult());
+                }
+                catch { /* Preserve fallback for legacy direct callers. */ }
+            }
+
+            return ComputeMemoryTopIssues(count);
         })!;
         return Ok(new { code = 200, data });
     }
 
-    private TopIssuesData ComputeTopIssues(int count)
+    [HttpGet("top-issues")]
+    [ActionName(nameof(GetTopIssues))]
+    public ValueTask<IActionResult> GetTopIssuesHttpAsync([FromQuery] int count = 5)
+    {
+        var key = $"ops:top-issues:{count}";
+        if (_memoryCache.TryGetValue<TopIssuesData>(key, out var cached))
+            return new ValueTask<IActionResult>(Ok(new { code = 200, data = cached }));
+
+        return GetUncachedTopIssuesAsync(count, key, HttpContext.RequestAborted);
+    }
+
+    private async ValueTask<IActionResult> GetUncachedTopIssuesAsync(int count, string key, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var entry = _memoryCache.CreateEntry(key);
+        entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(30);
+        var data = await ComputeTopIssuesAsync(count, ct);
+        ct.ThrowIfCancellationRequested();
+        entry.Value = data;
+        return Ok(new { code = 200, data });
+    }
+
+    private async ValueTask<TopIssuesData> ComputeTopIssuesAsync(int count, CancellationToken ct)
     {
         if (_options.LogPersistenceEnabled)
         {
             try
             {
                 var startTime = DateTime.Now.AddMinutes(-15);
-                var issues = _logRepository.GetTopIssuesAsync(startTime, count).GetAwaiter().GetResult();
-                var errorRoutes = issues.Select(i => new ErrorRouteItem
-                {
-                    RouteId = i.RouteId ?? "unknown",
-                    ErrorCount = i.ErrorCount,
-                    TotalCount = i.TotalCount,
-                    RecentErrors = i.ErrorCount
-                }).ToList();
-
-                return new TopIssuesData { ErrorRoutes = errorRoutes, SlowClusters = new() };
+                var issues = await _logRepository.GetTopIssuesAsync(startTime, count, ct);
+                return BuildSqlTopIssues(issues);
             }
-            catch { /* fall back to in-memory */ }
+            catch { /* Cancellation must not take the in-memory fallback below. */ }
         }
 
+        ct.ThrowIfCancellationRequested();
+        return ComputeMemoryTopIssues(count);
+    }
+
+    private static TopIssuesData BuildSqlTopIssues(List<ProxyLogRouteIssue> issues)
+    {
+        var errorRoutes = issues.Select(i => new ErrorRouteItem
+        {
+            RouteId = i.RouteId ?? "unknown",
+            ErrorCount = i.ErrorCount,
+            TotalCount = i.TotalCount,
+            RecentErrors = i.ErrorCount
+        }).ToList();
+
+        return new TopIssuesData { ErrorRoutes = errorRoutes, SlowClusters = new() };
+    }
+
+    private TopIssuesData ComputeMemoryTopIssues(int count)
+    {
         var logSnapshot = _logQuery.GetLogs(_options.LogBufferCapacity);
         var entries = logSnapshot.Entries.Where(e => e.EventType == LogEventType.ProxyResponse).ToList();
 

@@ -40,16 +40,27 @@ public class DashboardStatsController : Controller
         _options = dashboardOptions.Value;
     }
 
-    [HttpGet("api/stats")]
+    // Preserve the published CLR signatures for existing NuGet consumers. These
+    // compatibility methods are not MVC actions and retain the original sync
+    // contract (including calls without an HttpContext or request cancellation).
+    [NonAction]
     public IActionResult GetStats() => GetStatsResponses().Legacy;
 
-    [HttpGet("api/stats/v2")]
+    [NonAction]
     public IActionResult GetStatsV2() => GetStatsResponses().Exact;
 
-    private StatsResponses GetStatsResponses()
+    [HttpGet("api/stats")]
+    [ActionName(nameof(GetStats))]
+    public ValueTask<IActionResult> GetStatsHttpAsync() => GetStatsAsync(exact: false);
+
+    [HttpGet("api/stats/v2")]
+    [ActionName(nameof(GetStatsV2))]
+    public ValueTask<IActionResult> GetStatsV2HttpAsync() => GetStatsAsync(exact: true);
+
+    private StatsResponses? GetLiveResponses()
     {
         // Prefer non-sampled telemetry once this process has handled traffic.
-        var cached = _memoryCache.GetOrCreate("dashboard:stats:lfs", entry =>
+        return _memoryCache.GetOrCreate("dashboard:stats:lfs", entry =>
         {
             var snapshot = _statistics.GetSnapshot();
             entry.AbsoluteExpirationRelativeToNow = snapshot.TotalRequests == 0
@@ -80,9 +91,14 @@ public class DashboardStatsController : Controller
                     ComputedAt = snapshot.ComputedAt
                 });
         });
+    }
+
+    private StatsResponses GetStatsResponses()
+    {
+        var cached = GetLiveResponses();
         if (cached != null) return cached;
 
-        // Priority 2: When persistence is enabled, prefer SQL aggregation (percentile-accurate)
+        // Only legacy direct callers use this synchronous path.
         if (_options.LogPersistenceEnabled)
         {
             var sqlStats = _memoryCache.GetOrCreate("dashboard:stats", entry =>
@@ -90,42 +106,85 @@ public class DashboardStatsController : Controller
                 entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(10);
                 try
                 {
-                    var result = _logRepository.GetStatsAsync(5).GetAwaiter().GetResult();
-                    if (result.TotalRequests == 0)
-                        return EmptyResponses();
-
-                    return BuildResponses(new StatsData
-                        {
-                            HasData = true,
-                            TotalRequests = result.TotalRequests,
-                            SuccessCount = result.SuccessCount,
-                            ErrorCount = result.ErrorCount,
-                            SuccessRate = result.TotalRequests > 0 ? Math.Round((double)result.SuccessCount / result.TotalRequests * 100, 1) : 0,
-                            ErrorRate = result.TotalRequests > 0 ? Math.Round((double)result.ErrorCount / result.TotalRequests * 100, 1) : 0,
-                            AvgLatency = Math.Round(result.AvgLatencyMs, 1),
-                            P50 = Math.Round(result.P50LatencyMs, 1),
-                            P90 = Math.Round(result.P90LatencyMs, 1),
-                            P99 = Math.Round(result.P99LatencyMs, 1),
-                            RequestsPerMin = result.RequestsPerMinute,
-                            ComputedAt = DateTime.Now
-                        });
+                    return BuildSqlResponses(_logRepository.GetStatsAsync(5).GetAwaiter().GetResult());
                 }
                 catch { return null; }
             });
             if (sqlStats != null) return sqlStats;
         }
 
+        return GetMemoryResponses(CancellationToken.None);
+    }
+
+    private async ValueTask<IActionResult> GetStatsAsync(bool exact)
+    {
+        var cached = GetLiveResponses();
+        if (cached != null) return exact ? cached.Exact : cached.Legacy;
+
+        var ct = HttpContext.RequestAborted;
+
+        if (_options.LogPersistenceEnabled)
+        {
+            var sqlStats = await _memoryCache.GetOrCreateAsync("dashboard:stats", async entry =>
+            {
+                entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(10);
+                try
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var result = await _logRepository.GetStatsAsync(5, ct);
+                    ct.ThrowIfCancellationRequested();
+                    var responses = BuildSqlResponses(result);
+                    ct.ThrowIfCancellationRequested();
+                    return responses;
+                }
+                catch
+                {
+                    ct.ThrowIfCancellationRequested();
+                    return null;
+                }
+            });
+            if (sqlStats != null) return exact ? sqlStats.Exact : sqlStats.Legacy;
+        }
+
+        var data = GetMemoryResponses(ct);
+        return exact ? data.Exact : data.Legacy;
+    }
+
+    private StatsResponses BuildSqlResponses(ProxyLogStatsResult result)
+    {
+        if (result.TotalRequests == 0) return EmptyResponses();
+        return BuildResponses(new StatsData
+        {
+            HasData = true,
+            TotalRequests = result.TotalRequests,
+            SuccessCount = result.SuccessCount,
+            ErrorCount = result.ErrorCount,
+            SuccessRate = result.TotalRequests > 0 ? Math.Round((double)result.SuccessCount / result.TotalRequests * 100, 1) : 0,
+            ErrorRate = result.TotalRequests > 0 ? Math.Round((double)result.ErrorCount / result.TotalRequests * 100, 1) : 0,
+            AvgLatency = Math.Round(result.AvgLatencyMs, 1),
+            P50 = Math.Round(result.P50LatencyMs, 1),
+            P90 = Math.Round(result.P90LatencyMs, 1),
+            P99 = Math.Round(result.P99LatencyMs, 1),
+            RequestsPerMin = result.RequestsPerMinute,
+            ComputedAt = DateTime.Now
+        });
+    }
+
+    private StatsResponses GetMemoryResponses(CancellationToken ct)
+    {
         // Priority 3: Fallback: in-memory buffer traversal (last resort)
-        var data = _memoryCache.GetOrCreate("dashboard:stats:mem", entry =>
+        return _memoryCache.GetOrCreate("dashboard:stats:mem", entry =>
         {
             entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromSeconds(10);
+            ct.ThrowIfCancellationRequested();
             var logSnapshot = _logQuery.GetLogs(_options.LogBufferCapacity);
             const int ParallelThreshold = 1000;
-            if (logSnapshot.Entries.Count >= ParallelThreshold)
-                return ComputeStatsParallel(logSnapshot);
-            return ComputeStatsSequential(logSnapshot);
+            var responses = logSnapshot.Entries.Count >= ParallelThreshold
+                ? ComputeStatsParallel(logSnapshot)
+                : ComputeStatsSequential(logSnapshot);
+            ct.ThrowIfCancellationRequested();
+            return responses;
         })!;
-        return data;
     }
 
     private StatsResponses ComputeStatsSequential(ProxyLogStoreSnapshot snapshot)
