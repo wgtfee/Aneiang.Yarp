@@ -1,0 +1,67 @@
+name: YARP runtime asset names
+on:
+  push:
+    branches: [Develop, Develop_IAM]
+  pull_request:
+    branches: [Develop, Develop_IAM]
+
+permissions:
+  contents: read
+
+jobs:
+  no-new-tracked-runtime-assets:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # No source checkout or blob API, no repository secrets, no uploads.
+      # Only the prospective tree is checked, not release images or Git history.
+      - name: Compare protected entries with their pinned Git metadata
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const pinned = '3732e6de7987b5ac5627b50941465528770bd637';
+            const legacy = new Set([
+              'samples/SampleGateway/Data/.jwt-secret',
+              'src/Industrial.Gateway.Host/Data/.jwt-secret',
+              'src/Industrial.Gateway.Host/gateway-store.db',
+            ]);
+            const oid = v => typeof v === 'string' && /^[0-9a-f]{40}$/.test(v) && !/^0+$/.test(v);
+            const protectedName = path => {
+              const name = path.split('/').pop().replace(/[. ]+$/g, '').toLowerCase();
+              return name === '.jwt-secret' || (name.startsWith('.jwt-secret.') && name.endsWith('.tmp'))
+                || /^gateway-store\.db(?:-(?:wal|shm|journal))?$/.test(name);
+            };
+            const cache = new Map();
+            async function protectedEntries(ref) {
+              if (!oid(ref)) throw new Error('Missing or invalid Git revision.');
+              if (cache.has(ref)) return cache.get(ref);
+              const repo = context.repo;
+              const {data: commit} = await github.rest.git.getCommit({...repo, commit_sha: ref});
+              if (commit.sha !== ref || !oid(commit.tree?.sha)) throw new Error('Cannot verify commit tree.');
+              const {data} = await github.rest.git.getTree({...repo, tree_sha: commit.tree.sha, recursive: '1'});
+              if (data.sha !== commit.tree.sha || data.truncated !== false || !Array.isArray(data.tree) || !data.tree.length)
+                throw new Error('Missing or truncated Git tree. No pass recorded.');
+              const entries = new Map();
+              for (const e of data.tree) {
+                if (typeof e.path !== 'string' || !e.path || !oid(e.sha) || !e.mode || !e.type)
+                  throw new Error('Incomplete Git tree entry.');
+                if (!protectedName(e.path)) continue;
+                if (entries.has(e.path)) throw new Error('Duplicate protected entry.');
+                entries.set(e.path, e.type + ':' + e.mode + ':' + e.sha);
+              }
+              cache.set(ref, entries);
+              return entries;
+            }
+            const original = await protectedEntries(pinned);
+            if (original.size !== legacy.size || [...legacy].some(k => !original.get(k)?.startsWith('blob:100644:')))
+              throw new Error('Pinned legacy inventory does not match. No pass recorded.');
+            const base = context.eventName === 'pull_request' ? context.payload.pull_request?.base?.sha : context.payload.before;
+            const previous = await protectedEntries(base === '0000000000000000000000000000000000000000' ? pinned : base);
+            const current = await protectedEntries(context.sha);
+            let rejected = 0;
+            for (const [path, entry] of current)
+              if (!legacy.has(path) || entry !== original.get(path) || entry !== previous.get(path)) rejected++;
+            if (rejected) throw new Error('Rejected new, restored, or changed protected entries: ' + rejected + '. No file contents examined.');
+            core.info('No new tracked runtime assets in this tree. Unchanged known legacy entries: ' + current.size
+              + '. This is not a release-image or history check.');
